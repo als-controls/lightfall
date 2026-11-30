@@ -203,13 +203,56 @@ def _cell(model, row: int, col: int, parent: QModelIndex) -> str:
     return "" if v is None else " ".join(str(v).split())[:MAX_TEXT]
 
 
-def _items(view: QAbstractItemView, owner: str) -> tuple[list[Node], dict[str, Any]]:
-    """Items of a list/table/tree, read from the model (never from cell widgets)."""
+#: Roles of an editor inside a cell that take the row's name when they have none.
+_CELL_EDITORS = ("field", "combo", "checkbox", "radio", "toggle", "slider")
+
+
+def _cell_widgets(view: QAbstractItemView, row: int, parent: QModelIndex, cols: list[int]):
+    """Widgets placed into a row's cells (``setIndexWidget`` / ``setItemWidget``)."""
+    model = view.model()
+    out = []
+    for c in cols:
+        w = view.indexWidget(model.index(row, c, parent))
+        if w is not None and shiboken6.isValid(w):
+            out.append(w)
+    return out
+
+
+def _cell_nodes(node: Node, widgets: list[QWidget], ctx: _Ctx) -> None:
+    """Walk the widgets in a row's cells and attach them to the row's node.
+
+    A cell that shows only a label (pyqtgraph's display label, a status text) gives the row
+    its value. Unnamed editors are named after the row: the "start" row's spin box is the
+    field "start"."""
+    holder = Node("holder", "")
+    for w in widgets:
+        _walk(w, holder, ctx)
+    found = list(holder.children)
+    editors = [n for n in found if n.role in _CELL_EDITORS]
+    labels = [n for n in found if n.role == "label" and n.name]
+    if labels and not editors and node.value is None:
+        node.value = labels[0].name
+    for n in found:
+        if n.role in _CELL_EDITORS and not n.name:
+            n.name = node.name
+            n.hint = ""
+    node.children.extend(n for n in found if n.role != "label")
+
+
+def _items(view: QAbstractItemView, ctx: _Ctx) -> tuple[list[Node], dict[str, Any]]:
+    """Items of a list/table/tree, read from the model, plus widgets placed in their cells."""
+    owner = ctx.owner
     model = view.model()
     if model is None:
         return [], {"rows": 0}
     root = view.rootIndex()
     rows = model.rowCount(root)
+    if (isinstance(view, QTreeView) and rows == 1 and view.isExpanded(model.index(0, 0, root))
+            and not _cell(model, 0, 0, root)):
+        # A single unnamed, expanded top row (a parameter tree's hidden root group) only
+        # wraps the real rows: show those as the top level.
+        root = model.index(0, 0, root)
+        rows = model.rowCount(root)
     columned = isinstance(view, (QTableView, QTreeView))
     # QAbstractListModel makes columnCount private; list views show one column anyway.
     cols = model.columnCount(root) if columned else 1
@@ -224,6 +267,7 @@ def _items(view: QAbstractItemView, owner: str) -> tuple[list[Node], dict[str, A
 
     first = view.indexAt(view.viewport().rect().topLeft())
     start = first.row() if first.isValid() and first.parent() == root else 0
+    cell_cols = shown_cols if columned else [name_col]
 
     out: list[Node] = []
 
@@ -245,6 +289,9 @@ def _items(view: QAbstractItemView, owner: str) -> tuple[list[Node], dict[str, A
         expanded = isinstance(view, QTreeView) and model.hasChildren(idx) and view.isExpanded(idx)
         if isinstance(view, QTreeView) and model.hasChildren(idx):
             node.state.append("expanded" if expanded else "collapsed")
+        cells = _cell_widgets(view, row, parent, cell_cols)
+        if cells:
+            _cell_nodes(node, cells, ctx)
         out.append(node)
         if expanded and depth < MAX_TREE_DEPTH:
             for r in range(model.rowCount(idx)):
@@ -344,7 +391,7 @@ def _walk(w: QWidget, parent: Node, ctx: _Ctx) -> None:
     node = _node_for(w, role, ctx)
     parent.children.append(node)
     if role in ("list", "table", "tree"):
-        node.children, info = _items(w, ctx.owner)
+        node.children, info = _items(w, ctx)
         node.info.update(info)
         return
     if role in LEAVES or node.info.get("opaque"):

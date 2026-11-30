@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDockWidget,
     QLineEdit,
+    QListView,
     QMenu,
     QMenuBar,
     QPlainTextEdit,
@@ -169,8 +170,51 @@ def _plan_check(node: Node, want: bool) -> Callable[[], Any]:
     return lambda: _click(w)
 
 
+_EDITOR_TYPES = (QAbstractSpinBox, QComboBox, QTextEdit, QPlainTextEdit, QLineEdit)
+
+
+def _row_editor(view: QAbstractItemView, index) -> QWidget | None:
+    """The visible editor among the widgets placed in a row's cells, if any."""
+    model = view.model()
+    cols = model.columnCount(index.parent()) if not isinstance(view, QListView) else 1
+    for c in range(cols):
+        cell = view.indexWidget(model.index(index.row(), c, index.parent()))
+        if cell is None:
+            continue
+        candidates = [cell, *cell.findChildren(QWidget)]
+        for w in candidates:
+            if not isinstance(w, _EDITOR_TYPES) or not w.isVisible():
+                continue
+            if isinstance(w, QLineEdit) and isinstance(w.parentWidget(), (QAbstractSpinBox, QComboBox)):
+                continue  # the line edit inside a spin box or combo: use the outer widget
+            return w
+    return None
+
+
+def _via_row_editor(node: Node, action: str, value: str) -> Callable[[], Any]:
+    """Fill/select on a row: select the row (which opens its editor, as in a parameter
+    tree), then operate the editor that appeared in the row's cells."""
+    view, index = node.widget, node.index
+
+    def run() -> None:
+        editor = _row_editor(view, index)
+        if editor is None:
+            _click(view.viewport(), _item_point(view, index))
+            QApplication.processEvents()
+            editor = _row_editor(view, index)
+        if editor is None:
+            raise ActError(f"{node.label} has no editor in its cells; try 'click' or "
+                           "'double_click' on it, then ui_snapshot")
+        target = Node("field", node.name, owner=node.owner, widget=editor)
+        planner = _plan_fill if action == "fill" else _plan_select
+        planner(target, value)()
+    return run
+
+
 def _plan_fill(node: Node, value: str) -> Callable[[], Any]:
     w = node.widget
+    if node.role == "item" and node.index is not None:
+        return _via_row_editor(node, "fill", value)
     if isinstance(w, QComboBox):
         if not w.isEditable():
             raise ActError(f"{node.label} is a fixed list; use action 'select'")
@@ -198,6 +242,8 @@ def _plan_fill(node: Node, value: str) -> Callable[[], Any]:
 
 def _plan_select(node: Node, value: str) -> Callable[[], Any]:
     w = node.widget
+    if node.role == "item" and node.index is not None:
+        return _via_row_editor(node, "select", value)
     if isinstance(w, QComboBox):
         idx = w.findText(value, Qt.MatchFlag.MatchExactly)
         if idx < 0:

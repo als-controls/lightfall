@@ -33,8 +33,12 @@ dialog "Confirm plan" [d1] modal
 toast "Saved" [t1] = "entry 12"
 ```
 
-- Lists, tables and trees are read from their models (12 rows at a time), never from
-  cell widgets.
+- Lists, tables and trees are read from their models (12 rows at a time). Widgets placed
+  in cells (`setIndexWidget` / `setItemWidget`, as pyqtgraph's `ParameterTree` does) are
+  listed under their row:
+  - a cell showing only a label gives the row its value (`item "start" = "0"`);
+  - unnamed editors take the row's name (`field "start"`);
+  - `fill`/`select` on a row selects it and operates the editor that opens.
 - Only the current page of a tab widget is shown; the other tabs are listed.
 - Refs are valid until the next snapshot. Numbers are never reused, so an old ref fails
   with "stale" instead of naming a different widget.

@@ -53,11 +53,12 @@ def render(nodes: list[Node], max_lines: int = 400) -> str:
     def emit(n: Node, depth: int) -> None:
         nonlocal total
         total += 1
+        # Items of one view are siblings; a tree item's own level is in info["depth"].
+        own = depth + (n.info.get("depth", 0) if n.role == "item" else 0)
         if len(lines) < max_lines:
-            item_depth = n.info.get("depth", 0) if n.role == "item" else 0
-            lines.append(line(n, depth + item_depth))
-        for c in n.children:
-            emit(c, depth + 1)
+            lines.append(line(n, own))
+        for c in n.children:  # an item's children are the widgets in its cells
+            emit(c, own + 1)
 
     for n in nodes:
         emit(n, 0)
