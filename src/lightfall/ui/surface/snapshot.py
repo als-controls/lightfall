@@ -12,6 +12,8 @@ from lightfall.utils.crash_diagnostics import gui_thread_only
 _last_owner: str = ""
 
 _SCOPE_ROLES = ("dock", "dialog", "window", "group", "tabs", "tab", "menu", "toast")
+_SCOPE_RANK = {"dialog": 0, "dock": 0, "window": 0, "menu": 0, "toast": 0, "group": 1,
+               "tabs": 2, "tab": 3}
 
 
 def set_last_owner(owner: str) -> None:
@@ -45,6 +47,13 @@ def find_scope(nodes: list[Node], scope: str) -> Node:
     if not matches:
         matches = [n for root in nodes for n in root.walk()
                    if n.role in _SCOPE_ROLES and n.name.casefold().startswith(wanted)]
+    if len(matches) > 1:
+        # A panel and its own tab are often both called "Plans": the bigger container wins
+        # (dialog/dock/window over group over tabs/tab), when that leaves a single match.
+        best = min(_SCOPE_RANK.get(m.role, 9) for m in matches)
+        top = [m for m in matches if _SCOPE_RANK.get(m.role, 9) == best]
+        if len(top) == 1:
+            return top[0]
     if len(matches) == 1:
         return matches[0]
     names = sorted({f'{n.role} "{n.name}"' for root in nodes for n in root.walk()

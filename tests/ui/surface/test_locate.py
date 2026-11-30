@@ -95,3 +95,20 @@ def test_ref_and_stale_ref(window):
 
 def test_role_alias(window):
     assert locate({"role": "panel", "name": "Queue"}).role == "dock"
+
+
+def test_within_prefers_the_panel_over_its_same_named_tab(qtbot):
+    w = QMainWindow()
+    w.setWindowTitle("Lightfall")
+    qtbot.addWidget(w)
+    tabs = QTabWidget()
+    page = QWidget()
+    run = QPushButton("Run")
+    QVBoxLayout(page).addWidget(run)
+    tabs.addTab(page, "Plans")
+    tabs.addTab(QWidget(), "Running")
+    _dock(w, "Plans", tabs)
+    w.show()
+    qtbot.waitExposed(w)
+    assert locate({"role": "button", "name": "Run", "within": "Plans"}).widget is run
+    assert snapshot(scope="Plans").splitlines()[0].startswith('dock "Plans"')

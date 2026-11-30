@@ -286,6 +286,10 @@ if HAS_PYQTGRAPH:
             self._select_button.setFixedWidth(25)
             self._select_button.setContentsMargins(0, 0, 0, 0)
             self._select_button.clicked.connect(self._open_device_dialog)
+            # Icon-only: give it a name screen readers and agents can use.
+            title = param.title() if callable(getattr(param, "title", None)) else param.name()
+            self._select_button.setAccessibleName(f"Choose {title}")
+            self._select_button.setToolTip(f"Choose {title}")
             self._apply_button_icon()
             self.layoutWidget.layout().insertWidget(2, self._select_button)
 

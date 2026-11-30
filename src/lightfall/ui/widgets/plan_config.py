@@ -333,6 +333,24 @@ def signature_to_parameters(
     return param_specs
 
 
+def _name_default_buttons(tree) -> None:
+    """Name pyqtgraph's icon-only per-row reset buttons ("Reset start to default"), so
+    screen readers and the agent UI surface can tell them apart."""
+    try:
+        items = tree.listAllItems()
+    except Exception:  # noqa: BLE001 - older pyqtgraph without listAllItems
+        return
+    for item in items:
+        button = getattr(item, "defaultBtn", None)
+        param = getattr(item, "param", None)
+        if button is None or param is None:
+            continue
+        name = f"Reset {param.title()} to default"
+        button.setAccessibleName(name)
+        if not button.toolTip():
+            button.setToolTip(name)
+
+
 class PlanConfigWidget(QWidget):
     """Dynamically generated UI for configuring plan parameters.
 
@@ -661,6 +679,7 @@ class PlanConfigWidget(QWidget):
 
         # Set in tree
         self._param_tree.setParameters(self._root_param, showTop=False)
+        _name_default_buttons(self._param_tree)
 
         # Restore cached values if we've seen this plan before
         cached = self._values_cache.get(plan_info.name)
