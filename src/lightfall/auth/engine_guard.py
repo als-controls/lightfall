@@ -12,6 +12,10 @@ restores, IPC/remote submissions, plugin panels).
   Warn is the default while we learn who would be affected (guest sessions
   and offline mode, which only grants view permissions, both lack SCAN_RUN
   but run plans from the GUI today).
+  Plans an agent submits (``checkpoint_source="agent"``) are refused in either
+  mode: an assistant must not run plans for a session that may not run them.
+  The agent tools check first (``agent_denial``) so the agent gets a clear
+  refusal; this catches any tool that does not.
 - stamps every run's start document with ``submitted_by``, the signed-in
   username when the plan starts, so runs are attributable.
 
@@ -73,11 +77,22 @@ def permission_mode() -> str:
     return mode if mode in MODES else "warn"
 
 
+def agent_denial(permission_name: str = "SCAN_RUN") -> str | None:
+    """Refusal for an agent tool when the session lacks *permission_name*, else None."""
+    from lightfall.auth.policy import Permission
+
+    if _session().check_permission(getattr(Permission, permission_name)):
+        return None
+    return (f"Permission denied: {permission_name} required. This session may not do "
+            "this; ask the user to sign in with an account that can, and do not work "
+            "around the refusal.")
+
+
 def _guard(name: str, kwargs: dict[str, Any]) -> str | None:
     reason = authorize_submit(name, kwargs)
     if reason is None:
         return None
-    if permission_mode() == "enforce":
+    if permission_mode() == "enforce" or kwargs.get("checkpoint_source") == "agent":
         return reason
     logger.warning("Permission check (warn mode, not enforced): {}", reason)
     kwargs["permission_warning"] = reason

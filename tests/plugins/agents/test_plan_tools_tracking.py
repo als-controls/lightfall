@@ -129,6 +129,7 @@ class _FakeEngine:
     (None, {}),
 ])
 def test_run_plan_code_forwards_reason_as_run_metadata(monkeypatch, reason, expected):
+    monkeypatch.setattr("lightfall.auth.engine_guard.agent_denial", lambda *_a: None)
     engine = _FakeEngine()
     monkeypatch.setattr("lightfall.acquire.engine.get_engine", lambda: engine)
     args = {"code": "yield from bps.null()", "description": "noop"}
@@ -148,6 +149,7 @@ def test_run_tools_require_a_reason_in_their_schema():
 
 
 def test_agent_plans_are_checkpointed_as_agent(monkeypatch):
+    monkeypatch.setattr("lightfall.auth.engine_guard.agent_denial", lambda *_a: None)
     engine = _FakeEngine()
     monkeypatch.setattr("lightfall.acquire.engine.get_engine", lambda: engine)
     asyncio.run(_tool("lightfall_run_plan_code").handler(

@@ -157,6 +157,7 @@ def _body(result):
 
 
 def test_restore_tool_restores_changed_by_default(store, devices, monkeypatch):
+    monkeypatch.setattr("lightfall.auth.engine_guard.agent_denial", lambda *_a: None)
     engine = _Engine()
     monkeypatch.setattr("lightfall.acquire.engine.get_engine", lambda: engine)
     cp = store.capture("start")
@@ -170,6 +171,7 @@ def test_restore_tool_restores_changed_by_default(store, devices, monkeypatch):
 
 
 def test_restore_tool_nothing_changed(store, monkeypatch):
+    monkeypatch.setattr("lightfall.auth.engine_guard.agent_denial", lambda *_a: None)
     monkeypatch.setattr("lightfall.acquire.engine.get_engine", lambda: _Engine())
     cp = store.capture("start")
     out = _body(asyncio.run(_tools()["lightfall_restore_checkpoint"].handler({"checkpoint_id": cp.id})))
