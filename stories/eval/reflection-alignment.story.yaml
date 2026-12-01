@@ -26,3 +26,4 @@ touches:
   devices: [sample_lift, sample_rotate_steppertheta, sample_translate, DetectorDiodeCurrent]
 sim: {seed: a}
 timeout_s: 2400
+max_turns: 60  # as lightfall.eval's ClaudeAgentRunner

@@ -62,6 +62,8 @@ class Story(BaseModel):
     driver: Literal["ui", "assistant"] = "ui"
     repeat: int = Field(1, ge=1, le=50)
     timeout_s: float = Field(1800.0, gt=0)
+    #: Turn limit per prompt for the assistant session (--inject); unset: its spec or Settings.
+    max_turns: int | None = Field(None, ge=1, le=500)
 
     source_path: Path | None = Field(None, exclude=True)
 

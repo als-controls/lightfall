@@ -108,7 +108,7 @@ def drive(agent: Any, first_prompt: str, *, next_prompt: Callable[[int, str], st
 
 
 def make_agent(spec_name: str, target_window: Any, *, model: str | None = None,
-               extra_tool_servers=()):
+               max_turns: int | None = None, extra_tool_servers=()):
     """A headless session of the agent spec *spec_name* (bypass mode: nobody to approve).
 
     Returns (agent, resolved settings as a dict with their sources)."""
@@ -119,7 +119,7 @@ def make_agent(spec_name: str, target_window: Any, *, model: str | None = None,
     spec = AgentSpecRegistry.get_instance().get(spec_name)
     if spec is None:
         raise ValueError(f"no agent spec named '{spec_name}'")
-    r = resolve(spec, model=model)
+    r = resolve(spec, model=model, max_turns=max_turns)
     agent = QtClaudeAgent(target_window, permission_mode="bypassPermissions",
                           require_approval=False, model=r.model, effort=r.effort,
                           max_turns=r.max_turns, backend=r.backend, spec=spec,
@@ -193,7 +193,8 @@ def run_injected(story, sim, trace, *, assistant: str | None = None,
     """Prompt the assistant directly with the story (no actor, no window driving)."""
     from lightfall.stories.trace import attach_agent
 
-    agent, resolved = make_agent(assistant or story.agents.assistant, sim.window, model=model)
+    agent, resolved = make_agent(assistant or story.agents.assistant, sim.window, model=model,
+                                 max_turns=story.max_turns)
     attach_agent(trace, agent, "assistant")
     replies = list(story.operator_replies)
 

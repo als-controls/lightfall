@@ -47,6 +47,8 @@ Runs are isolated from shared services:
 - the logbook writes to the run folder and never syncs;
 - scoped settings and telemetry export are off;
 - Tiled is a throwaway local server.
+- the ALS beam status is a simulated steady ring, not the facility feed;
+- the agents do not inherit the session environment of a Claude Code session that launched the run (task list, messaging).
 
 Each agent session spends tokens; the report shows the cost per agent.
 
@@ -80,6 +82,7 @@ sim: {seed: a}
 | `sim` | `seed`, starting positions (`set: {sample_lift: 1200}`), and `role` (`user` or `guest`, the sim's simulated sign-in). |
 | `agents` | Agent specs for `actor`, `verifier`, `assistant`. Defaults: `story-actor`, `story-verifier`, `lightfall`. |
 | `repeat`, `timeout_s` | Runs per invocation; per-run time limit. |
+| `max_turns` | Turn limit per prompt for the assistant session with `--inject` (otherwise its spec, then Settings). |
 
 ### Checks
 
