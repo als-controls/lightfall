@@ -56,6 +56,9 @@ def build_claude_options(
         "plugins": [{"type": "local", "path": str(cfg.skills_dir)}],
         "mcp_servers": mcp_servers,
         "allowed_tools": list(cfg.allowed_tools),
+        # None keeps Claude Code's own tools (Bash, Read, ...); [] disables them, for
+        # sessions whose spec names its exact tools (lightfall.builtin_tools).
+        **({"tools": list(cfg.cli_tools)} if cfg.cli_tools is not None else {}),
         "system_prompt": cfg.system_prompt,
         "permission_mode": cfg.permission_mode,
         "max_turns": cfg.max_turns,

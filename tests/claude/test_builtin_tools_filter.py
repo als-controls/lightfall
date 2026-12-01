@@ -90,3 +90,19 @@ def test_extra_server_is_added_and_auto_approved_for_this_session_only(tmp_path,
     assert tid in verifier.options.allowed_tools
     assert verifier._permission_manager.is_auto_approved(tid)
     assert not other._permission_manager.is_auto_approved(tid)
+
+
+def test_builtin_story_actor_gets_only_the_surface(make_agent):
+    from lightfall.agents import builtin_agents_dir
+
+    actor = parse_agent_file(builtin_agents_dir() / "story-actor.md", scope="core")
+    agent = make_agent(actor)
+    assert sorted(agent.options.allowed_tools) == sorted(
+        tool_id("qt", n) for n in ("screenshot", "ui_snapshot", "ui_act", "ui_wait"))
+
+
+def test_exact_tool_sessions_get_no_cli_builtin_tools(tmp_path, make_agent):
+    exact = make_agent(_spec(tmp_path, "actor", "  builtin_tools: [ui]"))
+    plain = make_agent(_spec(tmp_path, "plain", ""))
+    assert exact.options.tools == []          # no Bash/Read/Edit for story agents
+    assert plain.options.tools is None        # the main assistant keeps the defaults

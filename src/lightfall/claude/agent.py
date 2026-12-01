@@ -588,6 +588,9 @@ class QtClaudeAgent(QObject):
             effort=self._effort,
             resume=self._resume_session_id,
             cli_path=cli_path,
+            # A spec that names its exact tools (lightfall.builtin_tools) gets none of the
+            # backend's own tools (Bash, Read, Edit, ...) either.
+            cli_tools=[] if keep is not None else None,
         )
 
         # Persistent worker reference (set before backend construction, which
