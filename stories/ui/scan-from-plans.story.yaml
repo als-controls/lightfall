@@ -9,6 +9,6 @@ expect:
   - The run recorded 21 points.
 checks:
   - run: {plan: "*scan*", exit_status: success}
-touches: {devices: [sample_lift, DetectorDiodeCurrent], plans: [scan]}
+touches: {devices: [sample_lift, sample_translate, DetectorDiodeCurrent], plans: [scan]}
 sim: {seed: a}
 timeout_s: 1200
