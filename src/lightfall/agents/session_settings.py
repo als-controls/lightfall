@@ -51,11 +51,9 @@ def settings_model(backend: str) -> str | None:
 
 
 def settings_effort(backend: str) -> str | None:
-    from lightfall.ui.preferences.claude_settings import ClaudeSettingsProvider
+    from lightfall.agents.backends.info import backend_info
 
-    value = (ClaudeSettingsProvider.get_agy_effort() if backend == AGY
-             else ClaudeSettingsProvider.get_effort())
-    return value or None
+    return backend_info(backend).current_effort() or None
 
 
 def settings_max_turns() -> int:

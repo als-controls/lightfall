@@ -165,6 +165,12 @@ class PermissionManager(QObject):
         self._auto_approved = set(tools)
         self.auto_approvals_changed.emit(self.auto_approved_tools)
 
+    def add_auto_approved(self, tools) -> None:
+        """Auto-approve *tools* in this session only (e.g. a story verifier's read-only
+        evidence tools). Not persisted and not shared with other sessions."""
+        self._auto_approved |= set(tools)
+        self.auto_approvals_changed.emit(self.auto_approved_tools)
+
     def add_always_allowed(self, tool_name: str) -> None:
         """
         Add tool to user's 'Always Allow' list (session-scoped).
