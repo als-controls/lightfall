@@ -656,7 +656,10 @@ Example:
 
             from lightfall.acquire.engine import get_engine
             from lightfall.acquire.plans.registry import get_registry
+            from lightfall.auth.engine_guard import agent_denial
 
+            if denied := agent_denial():
+                return _error_result(denied)
             plan_name = args["plan_name"]
             params = args.get("params", {})
 
@@ -802,7 +805,10 @@ WARNING: This executes arbitrary code in the RunEngine context. Use with caution
             import json
 
             from lightfall.acquire.engine import get_engine
+            from lightfall.auth.engine_guard import agent_denial
 
+            if denied := agent_denial():
+                return _error_result(denied)
             code = args["code"]
             description = args.get("description", "ad-hoc plan")
 

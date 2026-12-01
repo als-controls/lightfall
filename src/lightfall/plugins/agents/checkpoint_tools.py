@@ -146,7 +146,10 @@ class CheckpointToolsAgent(ToolPlugin):
             import asyncio
 
             from lightfall.acquire.checkpoints import CheckpointStore
+            from lightfall.auth.engine_guard import agent_denial
 
+            if denied := agent_denial():
+                return mcp_error(denied)
             cp = CheckpointStore.get_instance().get(str(args.get("checkpoint_id", "")))
             if cp is None:
                 return mcp_error("No checkpoint with that id; use lightfall_list_checkpoints.")

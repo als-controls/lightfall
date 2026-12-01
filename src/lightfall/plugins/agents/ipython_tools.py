@@ -13,7 +13,7 @@ import io
 from contextlib import redirect_stderr, redirect_stdout
 from typing import Any
 
-from lightfall.plugins.agents._mcp_helpers import mcp_result
+from lightfall.plugins.agents._mcp_helpers import mcp_error, mcp_result
 from lightfall.plugins.tool_plugin import ToolPlugin
 from lightfall.utils.logging import logger
 
@@ -144,7 +144,12 @@ class IPythonToolsAgent(ToolPlugin):
         )
         async def execute_code(args: dict) -> dict[str, Any]:
             """Execute Python code in the IPython console."""
+            from lightfall.auth.engine_guard import agent_denial
             from lightfall.claude._internal.threading import run_on_main_thread
+
+            # Arbitrary code can drive devices and the engine directly.
+            if denied := agent_denial("DEVICE_CONTROL"):
+                return mcp_error(denied)
 
             code = args["code"]
             capture_output = args.get("capture_output", True)
@@ -243,7 +248,11 @@ class IPythonToolsAgent(ToolPlugin):
         )
         async def push_variable(args: dict) -> dict[str, Any]:
             """Push a variable to the IPython namespace."""
+            from lightfall.auth.engine_guard import agent_denial
             from lightfall.claude._internal.threading import run_on_main_thread
+
+            if denied := agent_denial("DEVICE_CONTROL"):  # value_code is evaluated
+                return mcp_error(denied)
 
             name = args["name"]
             value_code = args["value_code"]
