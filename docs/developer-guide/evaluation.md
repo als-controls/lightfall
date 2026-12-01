@@ -1,5 +1,8 @@
 # Agent Evaluation
 
+> The scenarios below are also available as story files (`stories/eval/`), run with
+> `python -m lightfall.stories run ... --inject`; see [Stories](stories.md).
+
 `lightfall.eval` runs the assistant against the simulated COSMIC-Scattering
 beamline (the mock backend; see `lightfall.devices.sim.cosmic_model`) and
 scores what it leaves behind against the simulator's hidden truth. Use it to

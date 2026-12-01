@@ -200,6 +200,15 @@ class ProxySettingsProvider:
         Returns:
             Proxy URL to use, or None if no proxy needed.
         """
+        # Never proxy this machine: a SOCKS proxy elsewhere cannot reach our loopback
+        # services (a local Tiled server, a sim beamline), whatever the settings say.
+        try:
+            host = (urlparse(url).hostname or "").lower()
+        except Exception:
+            host = ""
+        if host in ("localhost", "127.0.0.1", "::1") or host.startswith("127."):
+            return None
+
         # If globally enabled, use proxy for everything
         if ProxySettingsProvider.is_enabled():
             return ProxySettingsProvider.get_proxy_url()

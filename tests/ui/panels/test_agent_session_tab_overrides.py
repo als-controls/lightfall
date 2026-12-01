@@ -6,14 +6,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from lightfall.ui.panels.claude import agent_session_tab as tab_module
 from lightfall.ui.panels.claude.agent_session_tab import AgentSessionTab
 
 
 @pytest.fixture
 def tab(qtbot, monkeypatch):
-    monkeypatch.setattr(tab_module, "session_model", lambda: "pref-model")
-    monkeypatch.setattr(tab_module, "session_effort", lambda: "medium")
+    # Settings -> Assistant is the last layer of lightfall.agents.session_settings.
+    from lightfall.agents import session_settings
+
+    monkeypatch.setattr(session_settings, "settings_backend", lambda: "claude-code")
+    monkeypatch.setattr(session_settings, "settings_model", lambda backend: "pref-model")
+    monkeypatch.setattr(session_settings, "settings_effort", lambda backend: "medium")
+    monkeypatch.setattr(session_settings, "settings_max_turns", lambda: 20)
     t = AgentSessionTab()
     qtbot.addWidget(t)
     return t

@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import time
 import weakref
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -335,7 +336,9 @@ class QtClaudeAgent(QObject):
         resume: str | None = None,
         disable_betas: bool = False,
         spec: "AgentSpec | None" = None,
-        parent: QObject | None = None
+        parent: QObject | None = None,
+        extra_tool_servers: Sequence[tuple[str, ToolServer, Sequence[str]]] = (),
+        backend: str | None = None,
     ):
         """
         Initialize the Qt Claude Agent.
@@ -355,6 +358,12 @@ class QtClaudeAgent(QObject):
                             Read-only tools (screenshot, ui_snapshot, ui_wait) are
                             auto-approved. Interactive tools require user confirmation.
             parent: Parent QObject
+            extra_tool_servers: (name, server, auto-approved tool names) to add to this
+                session only, e.g. a story verifier's evidence tools. The listed tools
+                are auto-approved for this session.
+            backend: Backend kind for this session ("claude-code" or "agy"); None uses
+                the Settings -> Assistant choice. Resolve it with
+                lightfall.agents.session_settings.resolve().
 
         Note:
             Authentication can be provided in two ways:
@@ -418,17 +427,27 @@ class QtClaudeAgent(QObject):
                 self.permission_expired.emit
             )
 
-        # Create MCP tools server with Qt tools
-        tool_servers: list[tuple[str, ToolServer]] = [
-            ("qt", create_qt_tools_server(target_window)),
-        ]
+        # Always-on tool servers, filtered by the spec's lightfall.builtin_tools (None =
+        # keep all, as for the main assistant; story agents keep only what they need).
+        keep = spec.builtin_tools if spec is not None else None
 
-        # Build allowed tools list - start with Qt tools
-        allowed_tools = [tool_id("qt", n) for n in (
-            "screenshot", "ui_snapshot", "ui_act", "ui_wait",
-            "show_controller", "get_recent_logs",
-            "get_diagnostics", "draft_bug_report",
-        )]
+        def kept(group: str) -> bool:
+            return keep is None or group in keep
+
+        tool_servers: list[tuple[str, ToolServer]] = []
+        allowed_tools: list[str] = []
+        if kept("qt"):
+            tool_servers.append(("qt", create_qt_tools_server(target_window)))
+            allowed_tools += [tool_id("qt", n) for n in (
+                "screenshot", "ui_snapshot", "ui_act", "ui_wait",
+                "show_controller", "get_recent_logs",
+                "get_diagnostics", "draft_bug_report",
+            )]
+        elif kept("ui"):
+            from lightfall.claude.tools import SURFACE_TOOL_NAMES
+
+            tool_servers.append(("qt", create_qt_tools_server(target_window, surface_only=True)))
+            allowed_tools += [tool_id("qt", n) for n in SURFACE_TOOL_NAMES]
 
         external_servers: dict[str, Any] = {}
 
@@ -438,42 +457,52 @@ class QtClaudeAgent(QObject):
         # bus tools server reads it live via a closure, so it stays correct
         # even after being overwritten post-construction.
         self.bus_name = spec.name if spec else "lightfall"
-        tool_servers.append(("bus", create_bus_tools_server(lambda: self.bus_name)))
-        allowed_tools.extend(BUS_ALLOWED_TOOLS)
+        if kept("bus"):
+            tool_servers.append(("bus", create_bus_tools_server(lambda: self.bus_name)))
+            allowed_tools.extend(BUS_ALLOWED_TOOLS)
 
         # The skills server is likewise always-on: any session can propose a
         # skill draft, gated on human approval before it takes effect, and
         # browse/load skills it wasn't configured with, each approved by the
         # user in chat (once, or always for this agent).
-        tool_servers.append(("skills", create_skill_tools_server(
-            lambda: self.bus_name,
-            lambda: self._current_session_id,
-            agent_name=self._approval_agent_name,
-            session_plugin_dir=lambda: getattr(self, "_session_plugin_dir", None),
-            permission_manager=self._permission_manager,
-        )))
-        allowed_tools.extend(SKILLS_ALLOWED_TOOLS)
+        if kept("skills"):
+            tool_servers.append(("skills", create_skill_tools_server(
+                lambda: self.bus_name,
+                lambda: self._current_session_id,
+                agent_name=self._approval_agent_name,
+                session_plugin_dir=lambda: getattr(self, "_session_plugin_dir", None),
+                permission_manager=self._permission_manager,
+            )))
+            allowed_tools.extend(SKILLS_ALLOWED_TOOLS)
 
         # The content server is always-on too: list shared content and its history,
         # and publish/retract/restore it, each write asked of the user in chat
         # (Allow / Deny only). Allow-listed so the SDK doesn't prompt a second time;
         # never auto-approved by the PermissionManager.
-        tool_servers.append(("content", create_content_tools_server(
-            permission_manager=self._permission_manager,
-            agent_name=self._approval_agent_name,
-            author_name=lambda: self.bus_name,
-            session_id=lambda: self._current_session_id,
-        )))
-        allowed_tools.extend(CONTENT_ALLOWED_TOOLS)
+        if kept("content"):
+            tool_servers.append(("content", create_content_tools_server(
+                permission_manager=self._permission_manager,
+                agent_name=self._approval_agent_name,
+                author_name=lambda: self.bus_name,
+                session_id=lambda: self._current_session_id,
+            )))
+            allowed_tools.extend(CONTENT_ALLOWED_TOOLS)
 
         # The github server is always-on as well: list source checkouts and push the
         # current branch with the user's session GitHub sign-in, each push asked of the
         # user in chat (Allow / Deny only).
-        tool_servers.append(("github", create_github_tools_server(
-            permission_manager=self._permission_manager,
-            agent_name=self._approval_agent_name,
-        )))
-        allowed_tools.extend(GITHUB_ALLOWED_TOOLS)
+        if kept("github"):
+            tool_servers.append(("github", create_github_tools_server(
+                permission_manager=self._permission_manager,
+                agent_name=self._approval_agent_name,
+            )))
+            allowed_tools.extend(GITHUB_ALLOWED_TOOLS)
+
+        # Session-only servers from the caller (e.g. a story verifier's evidence tools).
+        for name, server, approved in extra_tool_servers:
+            tool_servers.append((name, server))
+            allowed_tools += [tool_id(name, t.name) for t in server.tools]
+            self._permission_manager.add_auto_approved({tool_id(name, t) for t in approved})
 
         # Synthesize per-session SDK plugin dir
         from lightfall.claude._session_assembly import init_session_plugin_dir
@@ -559,6 +588,9 @@ class QtClaudeAgent(QObject):
             effort=self._effort,
             resume=self._resume_session_id,
             cli_path=cli_path,
+            # A spec that names its exact tools (lightfall.builtin_tools) gets none of the
+            # backend's own tools (Bash, Read, Edit, ...) either.
+            cli_tools=[] if keep is not None else None,
         )
 
         # Persistent worker reference (set before backend construction, which
@@ -568,7 +600,7 @@ class QtClaudeAgent(QObject):
 
         from lightfall.agents.backends.select import AGY, backend_kind
 
-        self._agy = backend_kind() == AGY
+        self._agy = (backend or backend_kind()) == AGY
         if self._agy:
             # agy backend: no Claude SDK client, options or ANTHROPIC_* env.
             self.options = None

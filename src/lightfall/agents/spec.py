@@ -12,11 +12,18 @@ from lightfall.utils.logging import logger
 
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n(.*)\Z", re.DOTALL)
 _TEMPLATE_RE = re.compile(r"\{\{(\w+)\}\}")
-_KNOWN_TOP = {"name", "description", "model", "effort", "tools", "skills", "memory", "lightfall"}
-_KNOWN_LF = {"subagent", "openable", "on_message", "forward_min_severity"}
+_KNOWN_TOP = {"name", "description", "model", "effort", "tools", "skills", "memory", "lightfall",
+              "backend", "max_turns"}
+_KNOWN_LF = {"subagent", "openable", "on_message", "forward_min_severity", "builtin_tools"}
 _ON_MESSAGE_VALUES = {"auto", "queue"}
 _SEVERITIES = {"info", "warn", "critical"}
 KNOWN_TEMPLATE_VARIABLES = frozenset({"beamline", "user", "endstation"})
+#: Backend kinds a spec may ask for (lightfall.agents.backends.select).
+BACKEND_KINDS = ("claude-code", "agy")
+#: Always-on tool servers a spec may keep with ``lightfall.builtin_tools``. "ui" is the
+#: agent UI surface alone (ui_snapshot/ui_act/ui_wait + screenshot); "qt" is the whole
+#: qt server (surface, controller, logs, diagnostics).
+BUILTIN_TOOL_GROUPS = ("qt", "ui", "bus", "skills", "content", "github")
 
 
 class AgentSpecError(ValueError):
@@ -41,6 +48,11 @@ class AgentSpec:
     openable: bool = True
     on_message: str = "queue"
     forward_min_severity: str | None = None
+    #: Session defaults (session choice > spec > Settings -> Assistant).
+    backend: str | None = None
+    max_turns: int | None = None
+    #: Always-on tool servers to keep; None keeps all (the default), () keeps none.
+    builtin_tools: tuple[str, ...] | None = None
 
 
 def _str_tuple(value: object, key: str, path: Path) -> tuple[str, ...]:
@@ -95,6 +107,22 @@ def parse_agent_file(path: Path, scope: str) -> AgentSpec:
     if fwd is not None and fwd not in _SEVERITIES:
         raise AgentSpecError(f"lightfall.forward_min_severity must be one of {sorted(_SEVERITIES)}", path)
 
+    backend = meta.get("backend")
+    if backend is not None and backend not in BACKEND_KINDS:
+        raise AgentSpecError(f"'backend' must be one of {list(BACKEND_KINDS)}", path)
+    max_turns = meta.get("max_turns")
+    if max_turns is not None and (not isinstance(max_turns, int) or isinstance(max_turns, bool)
+                                  or max_turns < 1):
+        raise AgentSpecError("'max_turns' must be a positive integer", path)
+    builtin_tools = None
+    if "builtin_tools" in lf:
+        builtin_tools = _str_tuple(lf.get("builtin_tools") or [], "lightfall.builtin_tools", path)
+        unknown = set(builtin_tools) - set(BUILTIN_TOOL_GROUPS)
+        if unknown:
+            raise AgentSpecError(
+                f"lightfall.builtin_tools: unknown {sorted(unknown)}; "
+                f"choose from {list(BUILTIN_TOOL_GROUPS)}", path)
+
     return AgentSpec(
         name=name.strip(),
         description=description.strip(),
@@ -110,6 +138,9 @@ def parse_agent_file(path: Path, scope: str) -> AgentSpec:
         openable=bool(lf.get("openable", True)),
         on_message=on_message,
         forward_min_severity=fwd,
+        backend=backend,
+        max_turns=max_turns,
+        builtin_tools=builtin_tools,
     )
 
 

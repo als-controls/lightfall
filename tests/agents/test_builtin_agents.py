@@ -20,7 +20,8 @@ def specs() -> dict[str, object]:
 
 
 def test_builtin_agent_names(specs):
-    assert set(specs) == {"lightfall", "lightfall-dev", "observer"}
+    assert set(specs) == {"lightfall", "lightfall-dev", "observer", "story-actor",
+                          "story-verifier"}
 
 
 def test_operator_prompt_drops_widget_interaction(specs):
@@ -85,3 +86,13 @@ def test_distillation_nudge_in_prompts(specs):
         assert "## Distilling knowledge" in prompt, f"{name}: missing distillation section header"
         assert "draft_skill" in prompt, f"{name}: missing draft_skill tool reference"
         assert "memory" in prompt, f"{name}: missing memory reference"
+
+
+def test_story_agents_are_private_and_tool_limited(specs):
+    actor, verifier = specs["story-actor"], specs["story-verifier"]
+    assert actor.builtin_tools == ("ui",) and actor.tools == ()
+    assert verifier.builtin_tools == () and verifier.tools == ()
+    for spec in (actor, verifier):
+        assert spec.memory is False and spec.subagent is False and spec.openable is False
+    assert "NOT APPLICABLE:" in actor.prompt and "FRICTION:" in actor.prompt
+    assert '"verdicts"' in verifier.prompt

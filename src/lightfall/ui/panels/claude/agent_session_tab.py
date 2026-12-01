@@ -290,6 +290,7 @@ class AgentSessionTab(QWidget):
                 resume = last
                 # Repaint the restored chat once the widget is constructed.
                 QTimer.singleShot(0, lambda sid=last: self._repaint_restored(sid))
+        resolved = self._resolved()
         self.claude_widget = ClaudeAssistantWidget(
             target_window=main_window,
             api_key=ClaudeSettingsProvider.get_api_key(),
@@ -297,8 +298,10 @@ class AgentSessionTab(QWidget):
             additional_system_prompt=ncs_system_prompt,
             permission_mode=permission_mode,
             require_approval=(permission_mode != "bypassPermissions"),
-            model=self._build_model(),
-            effort=self._build_effort(),
+            model=resolved.model,
+            effort=resolved.effort,
+            max_turns=resolved.max_turns,
+            backend=resolved.backend,
             resume=resume,
             disable_betas=ClaudeSettingsProvider.get_disable_betas(),
             spec=self.spec,
@@ -462,17 +465,31 @@ class AgentSessionTab(QWidget):
 
         return backend_info().current_effort()
 
-    def _build_model(self) -> str | None:
-        if self.model_preset is None:
-            return session_model()
-        from lightfall.agents.backends.info import backend_info
+    def _resolved(self):
+        """Backend/model/effort/max_turns for this tab: the tab's own pick > the agent's
+        spec > Settings -> Assistant (lightfall.agents.session_settings)."""
+        from lightfall.agents.session_settings import resolve
 
-        return backend_info().live_model_id(self.model_preset)
+        model = None
+        if self.model_preset is not None:
+            from lightfall.agents.backends.info import backend_info
+
+            model = backend_info().live_model_id(self.model_preset)
+        resolved = resolve(self.spec, model=model, effort=self.effort_level or None)
+        if self.effort_level == "":
+            # An explicit "default" pick in this tab means the backend's own default,
+            # not the spec's or Settings' effort.
+            import dataclasses
+
+            resolved = dataclasses.replace(
+                resolved, effort=None, source={**resolved.source, "effort": "session"})
+        return resolved
+
+    def _build_model(self) -> str | None:
+        return self._resolved().model
 
     def _build_effort(self) -> str | None:
-        if self.effort_level is None:
-            return session_effort()
-        return self.effort_level or None
+        return self._resolved().effort
 
     def _push_overrides(self) -> None:
         """Let the widget's menu tick this tab's picks instead of the preference."""

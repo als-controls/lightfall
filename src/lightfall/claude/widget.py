@@ -257,6 +257,8 @@ class ClaudeAssistantWidget(QWidget):
         require_approval: bool = True,
         model: str | None = None,
         effort: str | None = None,
+        max_turns: int | None = None,
+        backend: str | None = None,
         resume: str | None = None,
         disable_betas: bool = False,
         spec=None,
@@ -330,7 +332,7 @@ class ClaudeAssistantWidget(QWidget):
                 api_url,
                 cli_path,
                 permission_mode=permission_mode,
-                max_turns=ClaudeSettingsProvider.get_max_turns(),
+                max_turns=max_turns or ClaudeSettingsProvider.get_max_turns(),
                 additional_system_prompt=additional_system_prompt,
                 require_approval=require_approval,
                 model=model,
@@ -339,6 +341,7 @@ class ClaudeAssistantWidget(QWidget):
                 disable_betas=disable_betas,
                 spec=spec,
                 parent=self,
+                backend=backend,
             )
         except ValueError as e:
             # API key not provided

@@ -245,6 +245,9 @@ class SessionConfig:
     effort: str | None = None
     resume: str | None = None
     cli_path: str | None = None
+    #: The backend's own built-in tools (Claude Code: Bash, Read, Edit, ...). None keeps
+    #: the backend's default set; [] disables them all (exact-tools sessions).
+    cli_tools: list[str] | None = None
 
 
 @dataclass(frozen=True)
