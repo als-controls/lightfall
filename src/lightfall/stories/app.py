@@ -1,0 +1,177 @@
+"""SimApp: the real Lightfall main window, headless, on the COSMIC sim beamline.
+
+Built from the same setup steps ``lightfall.main.main()`` runs, minus the login screen,
+the device-row startup (the sim's mock catalog is used instead) and Sentry. The window is
+shown offscreen so the agent UI surface sees and operates it as in the app.
+
+Isolation: a story run must not reach shared services. The logbook client writes to a
+database in the run's work directory and never syncs; scoped settings are disabled;
+telemetry exporters are off. Tiled is the sim environment's throwaway local server.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from lightfall.utils.logging import logger
+
+_ISOLATION_ENV = {
+    "QT_QPA_PLATFORM": "offscreen",
+    "LIGHTFALL_SCOPES_DISABLED": "1",
+    "OPHYD_CONTROL_LAYER": "dummy",
+    "OTEL_METRICS_EXPORTER": "none",
+    "OTEL_LOGS_EXPORTER": "none",
+    "OTEL_TRACES_EXPORTER": "none",
+}
+
+
+class SimApp:
+    """Context manager: ``with SimApp(seed="a") as sim: sim.window, sim.env``."""
+
+    def __init__(self, seed: str | None = None, role: str = "user",
+                 workdir: Path | None = None, size: tuple[int, int] = (1600, 1000),
+                 boot_timeout_s: float = 180.0) -> None:
+        self.seed = seed
+        self.role = None if role == "guest" else role
+        self.workdir = Path(workdir or tempfile.mkdtemp(prefix="lightfall-story-"))
+        self.size = size
+        self.boot_timeout_s = boot_timeout_s
+        self.window: Any = None
+        self.env: Any = None
+        self.app: Any = None
+        self._saved_env: dict[str, str | None] = {}
+
+    # --- lifecycle ---------------------------------------------------------------------
+    def __enter__(self) -> SimApp:
+        for k, v in _ISOLATION_ENV.items():
+            self._saved_env[k] = os.environ.get(k)
+            os.environ[k] = v
+        try:
+            self._boot()
+        except Exception:
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def _boot(self) -> None:
+        from lightfall import main as lf_main
+        from lightfall.config.manager import ConfigManager
+        from lightfall.core.application import LFApplication
+        from lightfall.eval.environment import SimEnvironment
+
+        self.app = LFApplication.get_instance()
+        self.app.initialize(log_level="INFO")
+        config = self.app.services.get(ConfigManager)
+        lf_main._setup_services(self.app, config)
+        self._isolate_logbook()
+        lf_main._setup_agent_specs()
+
+        # Devices (mock COSMIC catalog), engine + engine guard, local Tiled, sign-in.
+        self.env = SimEnvironment(seed=self.seed, workdir=self.workdir / "sim", role=self.role)
+        self.env.__enter__()
+        self._register_plans()
+
+        lf_main._setup_plugins(self.app)
+        from lightfall.plugins import PluginLoader
+        from lightfall.ui import LFMainWindow
+
+        window = LFMainWindow()
+        window.set_config_manager(config)
+        self.app.set_main_window(window)
+        window.set_engine(self.env.engine)
+        self.window = window
+
+        done = {"flag": False}
+        loader = self.app.services.get(PluginLoader, None)
+
+        def on_wave_done(successful: int, failed: int) -> None:
+            window._on_plugin_loading_complete(successful, failed)
+            done["flag"] = True
+
+        if loader is not None:
+            loader.loading_complete.connect(on_wave_done)
+            loader.start_loading()
+        else:
+            on_wave_done(0, 0)
+
+        window.resize(*self.size)
+        window.show()
+        if not self.pump(lambda: done["flag"], self.boot_timeout_s):
+            raise TimeoutError("the plugin wave did not finish; the main window is incomplete")
+        self.pump(lambda: False, 1.0)  # let panels settle
+
+        from lightfall.ui.toast import ToastManager
+
+        ToastManager.get_instance().set_parent_widget(window)
+        logger.info("SimApp ready: seed={} role={} workdir={}", self.seed, self.role or "guest",
+                    self.workdir)
+
+    #: Any client that still asks for the logbook URL gets a closed local port.
+    _DEAD_URL = "http://127.0.0.1:9"
+
+    def _isolate_logbook(self) -> None:
+        from lightfall.logbook import url as logbook_url
+        from lightfall.logbook.client import LogbookClient
+
+        self._saved_logbook_url = logbook_url.get_logbook_base_url
+        logbook_url.get_logbook_base_url = lambda: self._DEAD_URL
+        client = LogbookClient.get_instance()
+        client._db_path = self.workdir / "logbook.db"  # never the user's ~/.lightfall db
+
+        def offline_prefs() -> None:  # init() reloads these from preferences otherwise
+            client._server_url = None
+            client._offline_only = True
+
+        client._load_preferences = offline_prefs
+        offline_prefs()
+
+    def _register_plans(self) -> None:
+        from lightfall.acquire.plans import UserPlanService
+        from lightfall.acquire.plans.registry import get_registry
+
+        services = self.app.services
+        registry = get_registry()
+        services.register_instance(type(registry), registry)
+        services.register_instance(type(self.env.engine), self.env.engine)
+        service = UserPlanService.get_instance()
+        service.load_all_plans()
+        services.register_instance(UserPlanService, service)
+
+    def __exit__(self, *exc: Any) -> None:
+        try:
+            if self.window is not None:
+                self.window.close()
+                self.pump(lambda: False, 0.3)
+        except Exception:  # noqa: BLE001
+            logger.debug("SimApp: window close failed", exc_info=True)
+        try:
+            if self.env is not None:
+                self.env.__exit__(None, None, None)
+        except Exception:  # noqa: BLE001
+            logger.debug("SimApp: sim environment close failed", exc_info=True)
+        saved_url = getattr(self, "_saved_logbook_url", None)
+        if saved_url is not None:
+            from lightfall.logbook import url as logbook_url
+
+            logbook_url.get_logbook_base_url = saved_url
+        for k, v in self._saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    # --- helpers -----------------------------------------------------------------------
+    def pump(self, condition: Callable[[], bool], timeout_s: float) -> bool:
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        deadline = time.monotonic() + timeout_s
+        while not condition() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        return condition()

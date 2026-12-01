@@ -54,8 +54,9 @@ def accessible_name(w: QWidget) -> str:
     - everything else (fields, combos, views, sliders): accessibleName > form label >
       buddy label > placeholder > tooltip
     """
-    acc = clean(w.accessibleName())
-    tip = clean(w.toolTip())[:MAX_NAME]
+    # Accessible names and tooltips are plain text: no mnemonics to strip.
+    acc = clean(w.accessibleName(), mnemonic=False)
+    tip = clean(w.toolTip(), mnemonic=False)[:MAX_NAME]
     if isinstance(w, QAbstractButton):
         return clean(w.text()) or acc or tip
     if isinstance(w, QGroupBox):
