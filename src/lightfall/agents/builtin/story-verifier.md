@@ -2,6 +2,7 @@
 name: story-verifier
 description: Judges a story's expectations from evidence, never from claims (Stories)
 model: sonnet
+max_turns: 30
 tools: []
 skills: []
 memory: false

@@ -48,6 +48,7 @@ class _FakeAgent(QObject):
     tool_called = Signal(str, dict)
     tool_result = Signal(str, dict)
     message_received = Signal(str)
+    result_received = Signal(dict)
 
 
 def test_attach_agent(qtbot):
@@ -61,3 +62,5 @@ def test_attach_agent(qtbot):
     assert kinds == [("assistant_tool", "lightfall_run_plan"),
                      ("assistant_result", "lightfall_run_plan"), ("assistant_text", None)]
     assert tr.events[1]["is_error"] is True
+    agent.result_received.emit({"text": "final answer"})
+    assert tr.events[-1]["kind"] == "assistant_text" and tr.events[-1]["text"] == "final answer"

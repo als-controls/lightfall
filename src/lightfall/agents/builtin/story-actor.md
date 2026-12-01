@@ -2,6 +2,7 @@
 name: story-actor
 description: Plays a beamline user in a story, through the window only (Stories)
 model: sonnet
+max_turns: 80
 tools: []
 skills: []
 memory: false

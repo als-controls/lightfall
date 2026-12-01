@@ -108,9 +108,16 @@ def attach_agent(trace: Trace, agent: Any, role: str) -> None:
         if text:
             trace.add(f"{role}_text", text=text)
 
+    def on_turn(info: dict) -> None:
+        # The Claude Code worker streams text as partial deltas and emits neither
+        # message_received nor tool_result; each turn's final text arrives here.
+        if info.get("text"):
+            trace.add(f"{role}_text", text=str(info["text"]))
+
     agent.tool_called.connect(on_tool)
-    agent.tool_result.connect(on_result)
-    agent.message_received.connect(on_text)
+    agent.tool_result.connect(on_result)    # agy backend; not emitted by Claude Code
+    agent.message_received.connect(on_text)  # agy backend; not emitted by Claude Code
+    agent.result_received.connect(on_turn)
 
 
 class StatePoller(QObject):
