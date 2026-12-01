@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from lightfall.agents.spec import AgentSpec, AgentSpecError, parse_agent_file, resolve_template
+from lightfall.agents.spec import AgentSpecError, parse_agent_file, resolve_template
 
 GOOD = """---
 name: saxs-specialist
@@ -102,3 +102,44 @@ def test_openable_parsed_false_from_lightfall_block(tmp_path):
     text = "---\nname: x\ndescription: d\nlightfall:\n  openable: false\n---\nbody"
     spec = parse_agent_file(_write(tmp_path, text), scope="user")
     assert spec.openable is False
+
+
+DEFAULTS = """---
+name: story-actor
+description: Plays a user
+backend: agy
+model: gemini-4-argon-high
+max_turns: 40
+lightfall:
+  builtin_tools: [ui]
+---
+You are a user.
+"""
+
+
+def test_parse_session_defaults_and_builtin_tools(tmp_path):
+    spec = parse_agent_file(_write(tmp_path, DEFAULTS), scope="core")
+    assert spec.backend == "agy"
+    assert spec.max_turns == 40
+    assert spec.builtin_tools == ("ui",)
+
+
+def test_session_defaults_absent_by_default(tmp_path):
+    spec = parse_agent_file(_write(tmp_path, GOOD), scope="user")
+    assert spec.backend is None and spec.max_turns is None
+    assert spec.builtin_tools is None  # None = keep every always-on tool server
+
+
+def test_empty_builtin_tools_is_kept_distinct_from_absent(tmp_path):
+    text = DEFAULTS.replace("builtin_tools: [ui]", "builtin_tools: []")
+    assert parse_agent_file(_write(tmp_path, text), scope="core").builtin_tools == ()
+
+
+@pytest.mark.parametrize("bad", [
+    DEFAULTS.replace("backend: agy", "backend: openai"),
+    DEFAULTS.replace("builtin_tools: [ui]", "builtin_tools: [ui, shell]"),
+    DEFAULTS.replace("max_turns: 40", "max_turns: -1"),
+])
+def test_invalid_session_defaults_rejected(tmp_path, bad):
+    with pytest.raises(AgentSpecError):
+        parse_agent_file(_write(tmp_path, bad), scope="core")
