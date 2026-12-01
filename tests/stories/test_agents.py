@@ -97,3 +97,13 @@ def test_runs_from_documents():
             ("stop", {"run_start": "u1", "exit_status": "success"})]
     (run,) = runs_from_documents(docs)
     assert (run["plan"], run["events"], run["exit_status"]) == ("scan", 2, "success")
+
+
+def test_choose_picks_an_option_label_for_multiple_choice():
+    from lightfall.stories.agents import choose
+
+    q = {"question": "Load skill?", "options": [{"label": "Allow once"},
+                                               {"label": "Always allow"}, {"label": "Deny"}]}
+    assert choose(q, lambda _t: "Use your best judgement.") == "Allow once"
+    assert choose(q, lambda _t: "Deny it, please") == "Deny"
+    assert choose({"question": "Which seed?"}, lambda _t: "seed a") == "seed a"

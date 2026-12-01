@@ -69,6 +69,7 @@ class SimApp:
         config = self.app.services.get(ConfigManager)
         lf_main._setup_services(self.app, config)
         self._isolate_logbook()
+        self._isolate_beam_status()
         lf_main._setup_agent_specs()
 
         # Devices (mock COSMIC catalog), engine + engine guard, local Tiled, sign-in.
@@ -130,6 +131,21 @@ class SimApp:
         client._load_preferences = offline_prefs
         offline_prefs()
 
+    def _isolate_beam_status(self) -> None:
+        """The sim beamline sits on a simulated ring: a steady 500 mA beam, never the
+        facility's live status (a real shutdown would tell the assistant there is no beam)."""
+        from datetime import datetime
+
+        from lightfall.services.als_beam_status import ALSBeamData, ALSBeamStatusService
+
+        def fetch(_service: Any) -> ALSBeamData:
+            return ALSBeamData(beam_current=500.0, beam_available=True, beam_energy=1.9,
+                               lifetime=10.0, x_rms=1.0, y_rms=1.0,
+                               comment="Simulated ring (story run)", timestamp=datetime.now())
+
+        self._saved_beam_fetch = ALSBeamStatusService._fetch_beam_status
+        ALSBeamStatusService._fetch_beam_status = fetch
+
     def _register_plans(self) -> None:
         from lightfall.acquire.plans import UserPlanService
         from lightfall.acquire.plans.registry import get_registry
@@ -159,6 +175,11 @@ class SimApp:
             from lightfall.logbook import url as logbook_url
 
             logbook_url.get_logbook_base_url = saved_url
+        saved_fetch = getattr(self, "_saved_beam_fetch", None)
+        if saved_fetch is not None:
+            from lightfall.services.als_beam_status import ALSBeamStatusService
+
+            ALSBeamStatusService._fetch_beam_status = saved_fetch
         for k, v in self._saved_env.items():
             if v is None:
                 os.environ.pop(k, None)

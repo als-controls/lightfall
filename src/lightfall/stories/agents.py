@@ -35,6 +35,20 @@ class DriveResult:
                                                "questions", "operator_turns", "wall_s")}
 
 
+def choose(question: dict, answer_question: Callable[[str], str]) -> str:
+    """The answer to one question. A multiple-choice question (a skill-load or other
+    approval prompt) needs one of its option labels, or it counts as declined: the
+    operator takes the first option, which is the one that lets the work go on."""
+    text = answer_question(question.get("question", ""))
+    labels = [o.get("label") for o in question.get("options") or [] if o.get("label")]
+    if not labels:
+        return text
+    for label in labels:
+        if label.casefold() in text.casefold():
+            return label
+    return labels[0]
+
+
 def drive(agent: Any, first_prompt: str, *, next_prompt: Callable[[int, str], str | None],
           answer_question: Callable[[str], str], deadline: float,
           pump: Callable[[Callable[[], bool], float], bool]) -> DriveResult:
@@ -59,7 +73,7 @@ def drive(agent: Any, first_prompt: str, *, next_prompt: Callable[[int, str], st
 
     def on_question(request_id: str, questions: list) -> None:
         result.questions += 1
-        answers = {q.get("question", str(i)): answer_question(q.get("question", ""))
+        answers = {q.get("question", str(i)): choose(q, answer_question)
                    for i, q in enumerate(questions or [])}
         agent.respond_to_question(request_id, answers)
 
