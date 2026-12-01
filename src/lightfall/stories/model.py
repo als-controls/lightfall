@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from lightfall.stories.checks import Check
 
@@ -64,6 +64,12 @@ class Story(BaseModel):
     timeout_s: float = Field(1800.0, gt=0)
 
     source_path: Path | None = Field(None, exclude=True)
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _tags_as_text(cls, value):
+        # YAML reads `tags: [7011]` as a number; a tag is always text.
+        return [str(t) for t in value] if isinstance(value, list) else value
 
 
 def load_story(path: str | Path) -> Story:

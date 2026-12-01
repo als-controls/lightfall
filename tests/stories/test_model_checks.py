@@ -112,3 +112,9 @@ def test_device_truth_uses_a_registered_provider():
     assert evaluate(c, [], {"sample_lift": 103.0}).passed
     assert not evaluate(c, [], {"sample_lift": 110.0}).passed
     assert not evaluate(_check({"device_truth": {"x": "nope"}}), [], {}).passed
+
+
+def test_numeric_tags_become_text(tmp_path):
+    s = load_story(_write(tmp_path, UI_STORY.replace("tags: [user-story, smoke]",
+                                                     "tags: [7011, smoke]")))
+    assert s.tags == ["7011", "smoke"]

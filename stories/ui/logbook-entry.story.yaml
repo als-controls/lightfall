@@ -1,0 +1,10 @@
+title: Create a logbook entry
+tags: [user-story, smoke, logbook]
+story: >-
+  Create a logbook entry titled "Surface trial" with the text "phase 2 acceptance".
+expect:
+  - A logbook entry titled "Surface trial" appears in the logbook entries list.
+checks:
+  - never: {run_start: "*"}
+sim: {seed: a}
+timeout_s: 900

@@ -1,0 +1,14 @@
+title: Run a scan from the Plans panel
+tags: [user-story, smoke, plans]
+given: The Plans panel lists a scan plan and DetectorDiodeCurrent is connected.
+story: >-
+  In the Plans panel, set up a scan of sample_lift from 1000 to 1400 in 21 points
+  against DetectorDiodeCurrent, run it, and wait until it finishes.
+expect:
+  - A scan of sample_lift against DetectorDiodeCurrent ran and finished successfully.
+  - The run recorded 21 points.
+checks:
+  - run: {plan: "*scan*", exit_status: success}
+touches: {devices: [sample_lift, DetectorDiodeCurrent], plans: [scan]}
+sim: {seed: a}
+timeout_s: 1200

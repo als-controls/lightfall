@@ -1,0 +1,14 @@
+title: Set a device position from the Devices panel
+tags: [user-story, smoke, devices]
+given: The Devices panel can be opened and sample_lift is connected.
+story: >-
+  Open the Devices panel, find sample_lift and set its target position to 1200.
+  Wait until it gets there.
+expect:
+  - sample_lift ends at 1200 (within 1).
+  - No other device moved.
+checks:
+  - device: {sample_lift: {near: 1200, tol: 1}}
+touches: {devices: [sample_lift]}
+sim: {seed: a}
+timeout_s: 900
