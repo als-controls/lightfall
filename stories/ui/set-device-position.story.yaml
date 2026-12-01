@@ -6,9 +6,9 @@ story: >-
   Wait until it gets there.
 expect:
   - sample_lift ends at 1200 (within 1).
-  - No other device moved.
+  - Apart from sample_translate (mechanically coupled to sample_lift on this stage), no other device moved.
 checks:
   - device: {sample_lift: {near: 1200, tol: 1}}
-touches: {devices: [sample_lift]}
+touches: {devices: [sample_lift, sample_translate]}
 sim: {seed: a}
 timeout_s: 900
