@@ -51,6 +51,7 @@ running-plans
 claude-assistant
 agent-customization
 scoped-content
+stories
 logbook
 preferences
 updates
