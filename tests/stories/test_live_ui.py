@@ -27,8 +27,10 @@ def story_file(tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def _unpaused():
+def _unpaused(monkeypatch):
     surface_act.set_paused(None)
+    monkeypatch.setattr(surface_act, "_QUIET_UNTIL", 0.0)  # no grace left from earlier acts
+    monkeypatch.setattr(surface_act, "_ACTING", 0)
     yield
     surface_act.set_paused(None)
 

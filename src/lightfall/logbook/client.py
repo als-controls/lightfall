@@ -632,7 +632,8 @@ class LogbookClient:
             "INSERT INTO entry (id, logbook_id, title, tags, created_at, updated_at, sync_status) "
             "VALUES (?, ?, ?, ?, ?, ?, 'pending')",
             (eid, logbook_id, title,
-             json.dumps(list(dict.fromkeys([*(tags or []), *self._extra_tags]))), now, now),
+             json.dumps(list(dict.fromkeys([*(tags or []), *getattr(self, "_extra_tags", [])]))),
+             now, now),
         )
         db.commit()
         if self._on_entry_created_callback:
