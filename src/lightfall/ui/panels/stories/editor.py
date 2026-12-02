@@ -32,7 +32,7 @@ _ERROR_STYLE = "color: #dc2626;"
 _HINT_STYLE = "color: #6b7280;"
 _SUGGESTED = Qt.ItemDataRole.UserRole + 7
 YAML_NOTE = ("Saving from this tab writes the text exactly as typed (comments kept). Saving "
-             "from the Story tab rewrites the file from the fields.")
+             "from the Fields tab rewrites the file from the fields.")
 
 
 def _box(label: str, lines: int = 3) -> QPlainTextEdit:
@@ -162,7 +162,7 @@ class StoryEditor(QWidget):
         a.addRow("Checks:", self.checks_label)
         page.addWidget(adv)
         page.addStretch(1)
-        self.tabs.addTab(form_page, "Story")
+        self.tabs.addTab(form_page, "Fields")
 
         yaml_page = QWidget()
         yv = QVBoxLayout(yaml_page)

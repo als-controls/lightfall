@@ -20,7 +20,14 @@ HISTORY_LIMIT = 10
 PATTERNS = ("*.story.yaml", "*.story.yml")
 
 
+#: Overrides "My stories" (a headless story run points it at its own work folder).
+STORIES_DIR_ENV = "LIGHTFALL_STORIES_DIR"
+
+
 def user_stories_dir() -> Path:
+    override = os.environ.get(STORIES_DIR_ENV)
+    if override:
+        return Path(override)
     from lightfall.stories.runner import RESULTS_ROOT
 
     return RESULTS_ROOT.parent  # ~/lightfall/stories

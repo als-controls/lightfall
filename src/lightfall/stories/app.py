@@ -65,6 +65,9 @@ class SimApp:
             os.environ[k] = v
         for k in _inherited_session_env():
             self._saved_env[k] = os.environ.pop(k)
+        # "My stories" in the Stories panel: this run's folder, never the user's own.
+        self._saved_env["LIGHTFALL_STORIES_DIR"] = os.environ.get("LIGHTFALL_STORIES_DIR")
+        os.environ["LIGHTFALL_STORIES_DIR"] = str(self.workdir / "my-stories")
         try:
             self._boot()
         except Exception:

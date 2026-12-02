@@ -1,0 +1,15 @@
+title: Write a story in the Stories panel
+tags: [user-story, smoke, stories]
+given: The Stories panel can be opened.
+story: >-
+  Open the Stories panel and start a new story. Give it the title "Check the diode" and
+  the story text "Read DetectorDiodeCurrent and report its value." Replace the example
+  expectation with one expectation, "DetectorDiodeCurrent was read and its value
+  reported." Save it, and make sure it now appears in the library under My stories.
+expect:
+  - A story titled "Check the diode" was saved under My stories, and the library lists it.
+  - The saved story has exactly one expectation, about DetectorDiodeCurrent being read and reported.
+  - No device moved and no plan ran.
+checks:
+  - never: {run_start: "*"}
+  - never: {device_change: "*"}
