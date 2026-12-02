@@ -58,6 +58,60 @@ With more than one run, the checkpoint is restored between runs automatically.
 Runs started during a story carry the story's name in their metadata, and logbook entries
 created during it get the tag `story`, so test runs are never mistaken for science.
 
+## The Stories panel
+
+**Stories → Open Stories panel**, or the Stories icon in the bottom sidebar, opens the
+panel. On the left is the **library**; on the right are three tabs.
+
+**Library.** Stories are grouped by where they come from, then by their first tag:
+
+- *My stories* (`~/lightfall/stories/`), where new stories and copies go;
+- folders you add with **Add folder…** (for example a plugin's `stories/` folder);
+- recent files.
+
+Each story shows how its last run went (✔ passed, ✘ failed, ■ aborted) and how many of
+its last ten runs passed. "(earlier version)" means the latest result ran the file
+before your last edit. A file that is not a valid story is still listed, marked
+"(invalid)", with the problem in its tooltip.
+
+**Story tab.** Write the story without touching YAML:
+
+- *Fields*:
+  - the title, tags, and preconditions ("Given");
+  - what the person does;
+  - how they answer the assistant;
+  - the **Expected** list (Add, Remove, or double-click to edit).
+- **Suggest expectations** asks the assistant for a few checkable expectations that use
+  the real device and plan names. They arrive unticked: tick the ones you want. Only
+  ticked suggestions are saved.
+- *Advanced*:
+  - the devices and plans the story is expected to use;
+  - the agents;
+  - the number of runs, the time limit, the assistant's turn limit;
+  - scripted operator replies.
+  Structured checks are shown here and edited in the YAML tab.
+- *YAML* shows the file itself. Saving from the YAML tab writes the text exactly as you
+  typed it, comments included. Saving from the Fields tab rewrites the file from the
+  fields, so comments outside the fields are lost.
+
+Problems show under the form as you type, and **Save** stays disabled until the story is
+valid. A story in a read-only folder can't be saved in place; **Save a copy to my
+stories** writes it to My stories.
+
+**Run tab.** **Run** in the toolbar starts the story through the usual preflight. While
+it runs, this tab shows:
+
+- what the agent does, as it happens;
+- the stage, PAUSED, and the elapsed time;
+- **Abort** and **Resume**, which work like the banner's.
+
+**Results tab.** Every earlier run of the story, newest first, with its report:
+
+- click a run uid to select that run in the Data Browser;
+- click a screenshot to see it larger;
+- **Rerun** and **Rerun ×n** run the story again;
+- **Restore checkpoint** puts moved positioners back after the latest live run.
+
 ## Results
 
 Each run writes a folder under `~/lightfall/stories/results/`:

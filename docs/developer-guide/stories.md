@@ -85,6 +85,35 @@ Each agent session spends tokens; the report shows the cost per agent.
 Headless runs (`python -m lightfall.stories run`) are unchanged: each repeat is a child
 process with a `SimApp`, and the same conversations are waited on with `wait()`.
 
+## The Stories panel
+
+`lightfall.ui.panels.stories` follows the agent editor's split:
+
+- `models.py` has the logic and no Qt:
+  - sources: My stories, `stories.folders`, recent files;
+  - the library scan;
+  - history from `~/lightfall/stories/results/*/result.json`, matched by resolved file
+    path, with the latest result's file hash flagging edits;
+  - validation (title and story required);
+  - serialization in a fixed field order;
+  - atomic saves.
+- `editor.py`, `run_view.py`, `results_view.py` and `panel.py` are the Qt glue.
+- Runs from the panel and from the Stories menu share `lightfall.stories.ui.launch.Launcher`
+  (one per main window).
+- The run view attaches to each repeat's `Trace` through `LiveStoryRun.trace_started` and
+  `Trace.add_listener`. Listeners are called on the thread that adds the event; the view
+  marshals to the GUI thread.
+- While a run is active, the panel sets `lightfall_surface_hidden`, so the actor never
+  operates the panel that runs it.
+- **Suggest expectations** is one short session of the built-in `story-author` spec:
+  - no tools;
+  - it is given device and plan names;
+  - it answers with JSON;
+  - `lightfall.stories.suggest`;
+  - suggestions are never written until the author ticks them and saves.
+- Headless runs set `LIGHTFALL_STORIES_DIR` to the run's work folder, so a story about the
+  panel (`stories/ui/stories-panel.story.yaml`) never writes the user's own stories.
+
 ## Writing a story
 
 ```yaml
