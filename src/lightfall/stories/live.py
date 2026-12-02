@@ -35,6 +35,8 @@ def active_run() -> LiveStoryRun | None:
 
 class LiveStoryRun(QObject):
     stage_changed = Signal(str)
+    #: The new run's Trace, at the start of each repeat (viewers attach to it).
+    trace_started = Signal(object)
     run_finished = Signal(dict)
     all_finished = Signal(dict)
 
@@ -128,6 +130,7 @@ class LiveStoryRun(QObject):
                      "lightfall": lightfall_version(), "ignored_sim": _ignored_sim(s)}
         self._t0 = time.monotonic()
         self.trace = Trace(self.run_dir / "trace.jsonl")
+        self.trace_started.emit(self.trace)
         self._detach_engine = attach_engine(self.trace)
         start_recording = getattr(self.host, "start_recording", None)
         if callable(start_recording):

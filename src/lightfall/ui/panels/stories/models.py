@@ -243,11 +243,15 @@ def validate(data: dict) -> tuple[Any, str | None]:
     from lightfall.stories.model import Story
 
     try:
-        return Story.model_validate(data), None
+        story = Story.model_validate(data)
     except ValidationError as e:
         err = e.errors()[0]
         where = ".".join(str(p) for p in err["loc"]) or "(story)"
         return None, f"{where}: {err['msg']}"
+    for key, what in (("title", "a title"), ("story", "what the person does")):
+        if not str(getattr(story, key) or "").strip():
+            return None, f"{key}: write {what}"
+    return story, None
 
 
 def parse_text(text: str) -> tuple[Any, str | None]:

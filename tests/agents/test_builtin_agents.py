@@ -21,7 +21,7 @@ def specs() -> dict[str, object]:
 
 def test_builtin_agent_names(specs):
     assert set(specs) == {"lightfall", "lightfall-dev", "observer", "story-actor",
-                          "story-verifier"}
+                          "story-verifier", "story-author"}
 
 
 def test_operator_prompt_drops_widget_interaction(specs):
