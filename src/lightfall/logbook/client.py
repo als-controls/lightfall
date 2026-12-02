@@ -510,6 +510,8 @@ class LogbookClient:
         self._server_url: str | None = None
         self._offline_only = False
         self._initialized = False
+        #: Tags added to every new entry (a live story run sets ['story']).
+        self._extra_tags: list[str] = []
         self._sync_timer: QTimer | None = None
         self._on_pull_callback: callable | None = None
         self._on_sync_error_callback: callable | None = None
@@ -611,6 +613,10 @@ class LogbookClient:
 
     # ── Entry CRUD ────────────────────────────────────────────────
 
+    def set_extra_tags(self, tags: list[str] | None) -> None:
+        """Tags to add to every entry created from now on (None clears them)."""
+        self._extra_tags = list(tags or [])
+
     def create_entry(
         self,
         logbook_id: str,
@@ -625,7 +631,9 @@ class LogbookClient:
         db.execute(
             "INSERT INTO entry (id, logbook_id, title, tags, created_at, updated_at, sync_status) "
             "VALUES (?, ?, ?, ?, ?, ?, 'pending')",
-            (eid, logbook_id, title, json.dumps(tags or []), now, now),
+            (eid, logbook_id, title,
+             json.dumps(list(dict.fromkeys([*(tags or []), *getattr(self, "_extra_tags", [])]))),
+             now, now),
         )
         db.commit()
         if self._on_entry_created_callback:

@@ -65,6 +65,44 @@ class ActError(SurfaceError):
     pass
 
 
+#: Why acting is paused (a live story run pauses when the user touches the window), or None.
+_PAUSED: str | None = None
+
+
+def set_paused(reason: str | None) -> None:
+    """Refuse ``act`` with *reason* until called with None. Snapshots stay allowed."""
+    global _PAUSED
+    _PAUSED = reason
+
+
+def paused() -> str | None:
+    return _PAUSED
+
+
+#: The surface's own input is not "the user": while an act runs, and briefly after, input
+#: events come from us. (QTest input reaches widgets through the window-system interface,
+#: so Qt marks it spontaneous exactly like real input.)
+_ACTING = 0
+_QUIET_UNTIL = 0.0
+GRACE_S = 0.75
+
+
+def acting() -> bool:
+    """True while the surface is performing input, and for ``GRACE_S`` after."""
+    return _ACTING > 0 or time.monotonic() < _QUIET_UNTIL
+
+
+def _begin_input() -> None:
+    global _ACTING
+    _ACTING += 1
+
+
+def _end_input() -> None:
+    global _ACTING, _QUIET_UNTIL
+    _ACTING = max(0, _ACTING - 1)
+    _QUIET_UNTIL = time.monotonic() + GRACE_S
+
+
 # --- input primitives (GUI thread) ------------------------------------------------------
 
 def _center(w: QWidget) -> QPoint:
@@ -504,6 +542,8 @@ def act(action: str, target=None, value=None, *, settle_ms: int = 150,
 
     if is_main_thread():
         raise RuntimeError("act() must run off the GUI thread; use act_sync() there")
+    if _PAUSED:
+        raise ActError(f"Paused: {_PAUSED}. Nothing was done; wait a little and try again.")
     t0 = time.monotonic()
     try:
         prep = run_on_main_thread(_prepare, action, target, value)
@@ -522,8 +562,12 @@ def act(action: str, target=None, value=None, *, settle_ms: int = 150,
         finally:
             holder["done"] = True
 
-    run_on_main_thread(lambda: QTimer.singleShot(0, perform))
-    settled = _settle(holder, settle_ms, timeout_s)
+    _begin_input()
+    try:
+        run_on_main_thread(lambda: QTimer.singleShot(0, perform))
+        settled = _settle(holder, settle_ms, timeout_s)
+    finally:
+        _end_input()
     return run_on_main_thread(_finish, prep, t0, holder, settled)
 
 
@@ -550,16 +594,22 @@ def _settle(holder: dict, settle_ms: int, timeout_s: float) -> bool:
 @gui_thread_only
 def act_sync(action: str, target=None, value=None, *, settle_ms: int = 100) -> dict:
     """GUI-thread variant: performs the input directly. Must not open a modal exec()."""
+    if _PAUSED:
+        raise ActError(f"Paused: {_PAUSED}. Nothing was done; wait a little and try again.")
     t0 = time.monotonic()
     prep = _prepare(action, target, value)
     holder: dict[str, Any] = {}
+    _begin_input()
     try:
-        holder["result"] = prep["perform"]()
-    except SurfaceError as e:
-        holder["error"] = str(e)
-    end = time.monotonic() + settle_ms / 1000
-    while time.monotonic() < end:
-        QApplication.processEvents()
-        time.sleep(0.01)
+        try:
+            holder["result"] = prep["perform"]()
+        except SurfaceError as e:
+            holder["error"] = str(e)
+        end = time.monotonic() + settle_ms / 1000
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+    finally:
+        _end_input()
     return _finish(prep, t0, holder, True)
 

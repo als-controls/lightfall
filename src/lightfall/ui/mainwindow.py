@@ -215,6 +215,14 @@ class LFMainWindow(QMainWindow):
         about_action.triggered.connect(self._on_about)
         help_menu.addAction(about_action)
 
+        # Stories: run a story file in this window (lightfall.stories, live runs).
+        try:
+            from lightfall.stories.ui.menu import install as install_stories_menu
+
+            self._stories_menu = install_stories_menu(self)
+        except Exception:  # noqa: BLE001 - optional; never block the window
+            logger.exception("Stories menu unavailable")
+
         # Compose the menubar-corner: [RunEngine controls | profile avatar].
         # Parent corner to the menubar up-front so PySide6 ownership tracks
         # correctly: setCornerWidget alone doesn't always transfer ownership

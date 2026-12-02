@@ -118,3 +118,9 @@ def test_numeric_tags_become_text(tmp_path):
     s = load_story(_write(tmp_path, UI_STORY.replace("tags: [user-story, smoke]",
                                                      "tags: [7011, smoke]")))
     assert s.tags == ["7011", "smoke"]
+
+
+def test_device_truth_is_not_applicable_live():
+    c = _check({"device_truth": {"sample_lift": "test_lift"}})
+    r = evaluate(c, [], {"sample_lift": 1.0}, None, sim=False)
+    assert r.applicable is False and r.passed

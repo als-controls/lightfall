@@ -74,8 +74,9 @@ class Trace:
 
 # --- recorders ---------------------------------------------------------------------------
 
-def attach_engine(trace: Trace) -> None:
-    """Record run start/stop documents from the shared RunEngine."""
+def attach_engine(trace: Trace):
+    """Record run start/stop documents from the shared RunEngine. Returns a function
+    that detaches the recorder (live runs must; a headless process just exits)."""
     from lightfall.acquire import get_run_engine
 
     def on_doc(name: str, doc: dict) -> None:
@@ -87,7 +88,16 @@ def attach_engine(trace: Trace) -> None:
             trace.add("run_stop", uid=doc.get("run_start"),
                       exit_status=doc.get("exit_status"), reason=doc.get("reason") or None)
 
-    get_run_engine().sigDocumentYield.connect(on_doc)
+    engine = get_run_engine()
+    engine.sigDocumentYield.connect(on_doc)
+
+    def detach() -> None:
+        try:
+            engine.sigDocumentYield.disconnect(on_doc)
+        except (RuntimeError, TypeError):
+            pass
+
+    return detach
 
 
 def attach_agent(trace: Trace, agent: Any, role: str) -> None:

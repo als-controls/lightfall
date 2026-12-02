@@ -79,6 +79,7 @@ def run_once(story_path: Path, seed: str | None, run_dir: Path, opts: RunOptions
     from lightfall.stories.agents import run_actor, run_injected, run_verifier
     from lightfall.stories.app import SimApp
     from lightfall.stories.checks import evaluate
+    from lightfall.stories.host import SimHost
     from lightfall.stories.model import load_story, story_hash
     from lightfall.stories.trace import StatePoller, Trace, attach_engine
 
@@ -93,19 +94,20 @@ def run_once(story_path: Path, seed: str | None, run_dir: Path, opts: RunOptions
     t0 = time.monotonic()
     try:
         with SimApp(seed=seed, role=story.sim.role, workdir=run_dir / "work") as sim:
+            host = SimHost(sim)
             _apply_sim_set(sim, story.sim.set)
             attach_engine(trace)
             poller = StatePoller(trace, sim.env.catalog)
             # --inject prompts the assistant directly; otherwise the actor plays the user
             # in the window (for driver: assistant, it talks to the assistant panel).
             if opts.inject:
-                drv = run_injected(story, sim, trace, assistant=opts.assistant,
+                drv = run_injected(story, host, trace, assistant=opts.assistant,
                                    model=opts.assistant_model)
                 result["assistant"] = {"text": drv.final_text, "metrics": drv.metrics(),
                                        "agent": drv.resolved, "errors": drv.errors}
                 actor_na = None
             else:
-                act = run_actor(story, sim, trace, actor=opts.actor)
+                act = run_actor(story, host, trace, actor=opts.actor)
                 result["actor"] = {"text": act.drive.final_text, "steps": act.steps,
                                    "friction": act.friction, "metrics": act.drive.metrics(),
                                    "agent": act.drive.resolved, "errors": act.drive.errors}
@@ -115,7 +117,7 @@ def run_once(story_path: Path, seed: str | None, run_dir: Path, opts: RunOptions
             result["checks"] = [dataclasses.asdict(evaluate(c, trace.events, final, sim.env))
                                 for c in story.checks]
             verdicts, ver = ([], None) if actor_na else run_verifier(
-                story, sim, trace, verifier=opts.verifier)
+                story, host, trace, verifier=opts.verifier)
             result["verdicts"] = [dataclasses.asdict(v) for v in verdicts]
             if ver is not None:
                 result["verifier"] = {"metrics": ver.metrics(), "agent": ver.resolved,
@@ -140,9 +142,11 @@ def run_once(story_path: Path, seed: str | None, run_dir: Path, opts: RunOptions
 
 
 def outcome(result: dict) -> str:
+    if result.get("aborted"):
+        return "aborted"
     if result.get("not_applicable"):
         return "not_applicable"
-    if any(not c["passed"] for c in result.get("checks", [])):
+    if any(not c["passed"] for c in result.get("checks", []) if c.get("applicable", True)):
         return "failed"
     if any(v["verdict"] != "pass" for v in result.get("verdicts", [])):
         return "failed"

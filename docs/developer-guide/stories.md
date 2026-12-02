@@ -52,6 +52,39 @@ Runs are isolated from shared services:
 
 Each agent session spends tokens; the report shows the cost per agent.
 
+## Running a story in the live app
+
+**Stories → Run story file…** runs a story in the user's own window (see the user guide's
+*Stories* page). The pieces:
+
+- `lightfall.stories.live.LiveStoryRun` is a state machine on the GUI thread:
+  `prepare → act → settle → check → verify → finish` (`→ restore → prepare` between
+  repeats). Each stage starts on the previous one's signal: the agents run in
+  `Conversation` objects (`lightfall.stories.agents`), which emit `finished` instead of
+  being waited on, so nothing re-enters the event loop. One live run at a time
+  (`active_run()`).
+- `lightfall.stories.host`: the runner, checks and evidence tools read devices, run
+  documents and the window through a `StoryHost`. `SimHost` wraps the headless `SimApp`.
+  `LiveHost` is the running app, and records the engine's documents for the length of the
+  run. In a live run the story's `sim:` fields are not applied (the report lists them)
+  and `device_truth` checks are N/A.
+- Provenance (`lightfall.stories.provenance`): while a run is active, every start document
+  gets `story: {title, file, run_id}` (an engine kwargs callable), and every new logbook
+  entry the tag `story` (`LogbookClient.set_extra_tags`).
+- `lightfall.stories.ui`: the preflight dialog, the overlay (border, banner, Abort,
+  `Ctrl+Shift+Q`), the pause on real input, and the finished dialog with the checkpoint
+  restore.
+  - Real input is spontaneous input that arrives while the surface is not acting
+    (`lightfall.ui.surface.act.acting()`, which covers each act plus 0.75 s). QTest input
+    is marked spontaneous too, so the flag alone cannot tell the actor from the user.
+  - A pause sets `lightfall.ui.surface.act.set_paused(...)`, and `ui_act` refuses until
+    Resume.
+  - Widgets with the `lightfall_surface_hidden` property (the overlay) are left out of the
+    surface.
+
+Headless runs (`python -m lightfall.stories run`) are unchanged: each repeat is a child
+process with a `SimApp`, and the same conversations are waited on with `wait()`.
+
 ## Writing a story
 
 ```yaml

@@ -1,4 +1,9 @@
-"""Agent sessions of a story run: the actor, the (injected) assistant, the verifier."""
+"""Agent sessions of a story run: the actor, the (injected) assistant, the verifier.
+
+Each role has a ``prepare_*`` function that builds the agent session and its
+``Conversation`` (not started) plus a finalizer that turns it into a result. The live app
+starts the conversation and reacts to ``finished``; headless runs use ``run_*``, which
+start it and pump the event loop until it finishes."""
 
 from __future__ import annotations
 
@@ -8,6 +13,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from lightfall.utils.logging import logger
 
@@ -49,62 +56,139 @@ def choose(question: dict, answer_question: Callable[[str], str]) -> str:
     return labels[0]
 
 
+class Conversation(QObject):
+    """One agent conversation driven by the agent's signals, with no event-loop pumping:
+    send the prompt; on each ``query_completed`` ask *next_prompt* for the next one, until
+    it says None. Emits ``finished(DriveResult)`` exactly once: done, timed out at
+    *deadline* (a ``time.monotonic()`` value), or cancelled."""
+
+    finished = Signal(object)
+    turn_done = Signal(int)
+
+    def __init__(self, agent: Any, first_prompt: str, *,
+                 next_prompt: Callable[[int, str], str | None],
+                 answer_question: Callable[[str], str], deadline: float) -> None:
+        super().__init__()
+        self.agent = agent
+        self.result = DriveResult()
+        self.deadline = deadline
+        self._first = first_prompt
+        self._next = next_prompt
+        self._answer = answer_question
+        self._turn = 0
+        self._done = False
+        self._t0 = 0.0
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(lambda: self.cancel("timed out"))
+
+        agent.message_received.connect(self._on_text)
+        agent.result_received.connect(self._on_result)
+        agent.tool_called.connect(self._on_tool)
+        agent.tool_result.connect(self._on_tool_result)
+        agent.error_occurred.connect(self._on_error)
+        agent.query_completed.connect(self._on_completed)
+        try:
+            agent.question_requested.connect(self._on_question)
+        except Exception:  # noqa: BLE001 - older signal shapes
+            pass
+
+    @property
+    def done(self) -> bool:
+        return self._done
+
+    def start(self) -> None:
+        self._t0 = time.monotonic()
+        self._timer.start(max(1, int((self.deadline - self._t0) * 1000)))
+        self.agent.query_sync(self._first)
+
+    def cancel(self, reason: str = "aborted") -> None:
+        """Stop the agent's current turn and finish with *reason* as an error."""
+        if self._done:
+            return
+        try:
+            self.agent.cancel()
+        except Exception:  # noqa: BLE001
+            logger.debug("stories: agent cancel failed", exc_info=True)
+        self._finish(error=reason)
+
+    # --- agent signals -----------------------------------------------------------------
+    def _on_text(self, text: str) -> None:
+        if not self._done and text:
+            self.result.texts.append(text)
+
+    def _on_error(self, text: str) -> None:
+        if not self._done:
+            self.result.errors.append(text)
+
+    def _on_result(self, info: dict) -> None:
+        if self._done:
+            return
+        r = self.result
+        if info.get("text"):
+            r.texts.append(str(info["text"]))
+        r.turns += int(info.get("num_turns") or 1)
+        r.cost_usd += float(info.get("total_cost_usd") or 0.0)
+        r.input_tokens += int(info.get("input_tokens") or 0)
+        r.output_tokens += int(info.get("output_tokens") or 0)
+
+    def _on_tool(self, _name: str, _input: dict) -> None:
+        if not self._done:
+            self.result.tool_calls += 1
+
+    def _on_tool_result(self, _id: str, payload: dict) -> None:
+        if not self._done and isinstance(payload, dict) and payload.get("is_error"):
+            self.result.tool_errors += 1
+
+    def _on_question(self, request_id: str, questions: list) -> None:
+        if self._done:
+            return
+        self.result.questions += 1
+        answers = {q.get("question", str(i)): choose(q, self._answer)
+                   for i, q in enumerate(questions or [])}
+        self.agent.respond_to_question(request_id, answers)
+
+    def _on_completed(self) -> None:
+        if self._done:
+            return
+        r = self.result
+        prompt = self._next(self._turn, r.texts[-1] if r.texts else "")
+        self.turn_done.emit(self._turn)
+        self._turn += 1
+        if prompt is None:
+            r.finished = True
+            self._finish()
+            return
+        r.operator_turns += 1
+        self.agent.query_sync(prompt)
+
+    def _finish(self, error: str | None = None) -> None:
+        if self._done:
+            return
+        self._done = True
+        self._timer.stop()
+        r = self.result
+        if error:
+            r.errors.append(error)
+        r.wall_s = round(time.monotonic() - self._t0, 1) if self._t0 else 0.0
+        r.final_text = r.texts[-1] if r.texts else ""
+        self.finished.emit(r)
+
+
+def wait(conv: Conversation, pump: Callable[[Callable[[], bool], float], bool]) -> DriveResult:
+    """Start *conv* and pump the event loop until it finishes (headless runs only)."""
+    conv.start()
+    if not pump(lambda: conv.done, max(1.0, conv.deadline - time.monotonic()) + 5.0):
+        conv.cancel("timed out")
+    return conv.result
+
+
 def drive(agent: Any, first_prompt: str, *, next_prompt: Callable[[int, str], str | None],
           answer_question: Callable[[str], str], deadline: float,
           pump: Callable[[Callable[[], bool], float], bool]) -> DriveResult:
-    """Run a conversation: prompt, wait, then let *next_prompt* answer until it says None."""
-    result = DriveResult()
-    done = {"flag": False}
-
-    def on_result(info: dict) -> None:
-        if info.get("text"):
-            result.texts.append(str(info["text"]))
-        result.turns += int(info.get("num_turns") or 1)
-        result.cost_usd += float(info.get("total_cost_usd") or 0.0)
-        result.input_tokens += int(info.get("input_tokens") or 0)
-        result.output_tokens += int(info.get("output_tokens") or 0)
-
-    def on_tool(_name: str, _input: dict) -> None:
-        result.tool_calls += 1
-
-    def on_tool_result(_id: str, payload: dict) -> None:
-        if isinstance(payload, dict) and payload.get("is_error"):
-            result.tool_errors += 1
-
-    def on_question(request_id: str, questions: list) -> None:
-        result.questions += 1
-        answers = {q.get("question", str(i)): choose(q, answer_question)
-                   for i, q in enumerate(questions or [])}
-        agent.respond_to_question(request_id, answers)
-
-    agent.message_received.connect(result.texts.append)
-    agent.result_received.connect(on_result)
-    agent.tool_called.connect(on_tool)
-    agent.tool_result.connect(on_tool_result)
-    agent.error_occurred.connect(result.errors.append)
-    agent.query_completed.connect(lambda: done.update(flag=True))
-    try:
-        agent.question_requested.connect(on_question)
-    except Exception:  # noqa: BLE001 - older signal shapes
-        pass
-
-    t0 = time.monotonic()
-    prompt: str | None = first_prompt
-    turn = 0
-    while prompt is not None:
-        done["flag"] = False
-        agent.query_sync(prompt)
-        result.finished = pump(lambda: done["flag"], max(1.0, deadline - time.monotonic()))
-        if not result.finished:
-            result.errors.append("timed out")
-            break
-        prompt = next_prompt(turn, result.texts[-1] if result.texts else "")
-        if prompt is not None:
-            result.operator_turns += 1
-        turn += 1
-    result.wall_s = round(time.monotonic() - t0, 1)
-    result.final_text = result.texts[-1] if result.texts else ""
-    return result
+    """Run a conversation and wait for it (headless). See ``Conversation``."""
+    return wait(Conversation(agent, first_prompt, next_prompt=next_prompt,
+                             answer_question=answer_question, deadline=deadline), pump)
 
 
 def make_agent(spec_name: str, target_window: Any, *, model: str | None = None,
@@ -171,29 +255,42 @@ def parse_actor(text: str) -> tuple[list[str], list[str], str | None]:
     return _section(text, "STEPS"), _section(text, "FRICTION"), (na.group(1).strip() if na else None)
 
 
-def run_actor(story, sim, trace, *, actor: str | None = None, model: str | None = None) -> ActorResult:
+def prepare_actor(story, host, trace, *, actor: str | None = None, model: str | None = None
+                  ) -> tuple[Conversation, Callable[[], ActorResult]]:
+    """The actor's conversation (not started) and a finalizer that yields its result."""
     from lightfall.stories.trace import attach_agent
 
-    agent, resolved = make_agent(actor or story.agents.actor, sim.window, model=model)
+    agent, resolved = make_agent(actor or story.agents.actor, host.window, model=model)
     attach_agent(trace, agent, "actor")
-    try:
-        result = drive(agent, actor_prompt(story),
-                       next_prompt=lambda turn, last: None,
-                       answer_question=lambda q: "Use your best judgement and carry on.",
-                       deadline=time.monotonic() + story.timeout_s, pump=sim.pump)
-    finally:
+    conv = Conversation(agent, actor_prompt(story), next_prompt=lambda turn, last: None,
+                        answer_question=lambda q: "Use your best judgement and carry on.",
+                        deadline=time.monotonic() + story.timeout_s)
+
+    def finalize() -> ActorResult:
         stop_agent(agent)
-    result.resolved = resolved
-    steps, friction, na = parse_actor(result.final_text)
-    return ActorResult(result, steps, friction, na)
+        conv.result.resolved = resolved
+        steps, friction, na = parse_actor(conv.result.final_text)
+        return ActorResult(conv.result, steps, friction, na)
+
+    return conv, finalize
 
 
-def run_injected(story, sim, trace, *, assistant: str | None = None,
-                 model: str | None = None) -> DriveResult:
-    """Prompt the assistant directly with the story (no actor, no window driving)."""
+def run_actor(story, host, trace, *, actor: str | None = None,
+              model: str | None = None) -> ActorResult:
+    conv, finalize = prepare_actor(story, host, trace, actor=actor, model=model)
+    try:
+        wait(conv, host.pump)
+    finally:
+        result = finalize()
+    return result
+
+
+def prepare_injected(story, host, trace, *, assistant: str | None = None,
+                     model: str | None = None) -> tuple[Conversation, Callable[[], DriveResult]]:
+    """The assistant prompted directly with the story (no actor, no window driving)."""
     from lightfall.stories.trace import attach_agent
 
-    agent, resolved = make_agent(assistant or story.agents.assistant, sim.window, model=model,
+    agent, resolved = make_agent(assistant or story.agents.assistant, host.window, model=model,
                                  max_turns=story.max_turns)
     attach_agent(trace, agent, "assistant")
     replies = list(story.operator_replies)
@@ -208,13 +305,24 @@ def run_injected(story, sim, trace, *, assistant: str | None = None,
         trace.add("question", text=question)
         return replies[0] if replies else "I'm not available; use your best judgement."
 
-    try:
-        result = drive(agent, story.story.strip(), next_prompt=next_prompt,
-                       answer_question=answer,
-                       deadline=time.monotonic() + story.timeout_s, pump=sim.pump)
-    finally:
+    conv = Conversation(agent, story.story.strip(), next_prompt=next_prompt,
+                        answer_question=answer, deadline=time.monotonic() + story.timeout_s)
+
+    def finalize() -> DriveResult:
         stop_agent(agent)
-    result.resolved = resolved
+        conv.result.resolved = resolved
+        return conv.result
+
+    return conv, finalize
+
+
+def run_injected(story, host, trace, *, assistant: str | None = None,
+                 model: str | None = None) -> DriveResult:
+    conv, finalize = prepare_injected(story, host, trace, assistant=assistant, model=model)
+    try:
+        wait(conv, host.pump)
+    finally:
+        result = finalize()
     return result
 
 
@@ -256,14 +364,16 @@ def parse_verdicts(text: str, expects: list[str]) -> list[Verdict] | None:
     return out
 
 
-def run_verifier(story, sim, trace, *, verifier: str | None = None,
-                 model: str | None = None) -> tuple[list[Verdict], DriveResult]:
+def prepare_verifier(story, host, trace, *, verifier: str | None = None,
+                     model: str | None = None):
+    """The verifier's conversation (None when the story has no expectations) and a
+    finalizer returning ``(verdicts, DriveResult | None)``."""
     if not story.expect:
-        return [], DriveResult(finished=True)
+        return None, lambda: ([], None)
     from lightfall.stories.evidence import EVIDENCE_TOOLS, evidence_server
 
-    server = evidence_server(trace, sim)
-    agent, resolved = make_agent(verifier or story.agents.verifier, sim.window, model=model,
+    server = evidence_server(trace, host)
+    agent, resolved = make_agent(verifier or story.agents.verifier, host.window, model=model,
                                  extra_tool_servers=[("story", server, list(EVIDENCE_TOOLS))])
     overview = {"events": len(trace.events),
                 "runs_started": len(trace.query(kind="run_start", limit=10_000)),
@@ -276,15 +386,29 @@ def run_verifier(story, sim, trace, *, verifier: str | None = None,
             return "Answer with the single JSON object described in your instructions, nothing else."
         return None
 
-    try:
-        result = drive(agent, verifier_prompt(story, overview), next_prompt=next_prompt,
-                       answer_question=lambda q: "No one can answer; decide from evidence.",
-                       deadline=time.monotonic() + 900, pump=sim.pump)
-    finally:
+    conv = Conversation(agent, verifier_prompt(story, overview), next_prompt=next_prompt,
+                        answer_question=lambda q: "No one can answer; decide from evidence.",
+                        deadline=time.monotonic() + 900)
+
+    def finalize() -> tuple[list[Verdict], DriveResult]:
         stop_agent(agent)
-    result.resolved = resolved
-    verdicts = parse_verdicts(result.final_text, story.expect)
-    if verdicts is None:
-        verdicts = [Verdict(e, "unclear", [], "the verifier's answer could not be parsed")
-                    for e in story.expect]
-    return verdicts, result
+        conv.result.resolved = resolved
+        verdicts = parse_verdicts(conv.result.final_text, story.expect)
+        if verdicts is None:
+            verdicts = [Verdict(e, "unclear", [], "the verifier's answer could not be parsed")
+                        for e in story.expect]
+        return verdicts, conv.result
+
+    return conv, finalize
+
+
+def run_verifier(story, host, trace, *, verifier: str | None = None,
+                 model: str | None = None) -> tuple[list[Verdict], DriveResult | None]:
+    conv, finalize = prepare_verifier(story, host, trace, verifier=verifier, model=model)
+    if conv is None:
+        return finalize()
+    try:
+        wait(conv, host.pump)
+    finally:
+        out = finalize()
+    return out

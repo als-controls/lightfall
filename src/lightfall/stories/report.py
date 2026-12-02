@@ -10,6 +10,12 @@ VISIBILITY_NOTE = ("Only devices in Lightfall's catalog are watched; UI bound st
                    "PV, or a separately created device, is not visible here.")
 
 
+def _check_mark(c: dict) -> str:
+    if not c.get("applicable", True):
+        return "N/A"
+    return "PASS" if c["passed"] else "FAIL"
+
+
 def _agent_line(role: str, block: dict | None) -> str:
     if not block:
         return ""
@@ -25,6 +31,8 @@ def _agent_line(role: str, block: dict | None) -> str:
 def _run_section(i: int, r: dict, touches: dict) -> list[str]:
     lines = [f"## Run {i} — {r.get('outcome', '?').upper()}"
              + (f" (seed `{r['seed']}`)" if r.get("seed") else ""), ""]
+    if r.get("aborted"):
+        lines += [f"**Aborted:** {r['aborted']}", ""]
     if r.get("error"):
         lines += [f"**Error:** {r['error']}", ""]
     if r.get("not_applicable"):
@@ -43,8 +51,7 @@ def _run_section(i: int, r: dict, touches: dict) -> list[str]:
         lines.append("")
     if r.get("checks"):
         lines += ["### Checks", ""]
-        lines += [f"- {'PASS' if c['passed'] else 'FAIL'} `{c['check']}` — {c['detail']}"
-                  for c in r["checks"]]
+        lines += [f"- {_check_mark(c)} `{c['check']}` — {c['detail']}" for c in r["checks"]]
         lines.append("")
     actor = r.get("actor") or {}
     if actor.get("steps"):
@@ -87,8 +94,13 @@ def write_report(root: Path, story, story_path: Path, results: list[dict]) -> di
              f"- File: `{story_path.name}` (hash `{first.get('hash', '?')}`)",
              f"- Lightfall: {lf.get('version', '?')} ({lf.get('commit', '?')})",
              f"- Mode: {'injected assistant' if first.get('inject') else story.driver}"
-             f"; sim role {story.sim.role}; tags {', '.join(story.tags) or '—'}",
-             f"- Total cost: ${cost:.3f}", ""]
+             + (f"; {first.get('host')}, the session's own sign-in"
+                if first.get("live") else f"; sim role {story.sim.role}")
+             + f"; tags {', '.join(story.tags) or '—'}",
+             f"- Total cost: ${cost:.3f}"]
+    if first.get("ignored_sim"):
+        lines.append("- Not applied in a live run: " + ", ".join(first["ignored_sim"]))
+    lines.append("")
     if total > 1:
         lines += ["| run | seed | outcome | wall s |", "|---|---|---|---|"]
         lines += [f"| {i} | {r.get('seed') or '—'} | {r.get('outcome')} | {r.get('wall_s', '?')} |"
