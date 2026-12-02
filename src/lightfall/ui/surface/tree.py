@@ -48,6 +48,9 @@ MAX_TREE_DEPTH = 2
 MAX_COLUMNS = 4
 MAX_TEXT = 200
 
+#: Widgets with this property set are not part of the surface (a story run's overlay).
+HIDDEN_PROPERTY = "lightfall_surface_hidden"
+
 _SKIPPED = (QScrollBar, QSizeGrip, QSplitterHandle, QRubberBand, QFocusFrame)
 
 
@@ -159,7 +162,7 @@ def roots() -> list[QWidget]:
         return {"window": 0, "dialog": 1, "menu": 2}.get(role or "", 4)
 
     tops = [w for w in QApplication.topLevelWidgets()
-            if _visible(w) and type(w).__name__ != "QTipLabel"]
+            if _visible(w) and type(w).__name__ != "QTipLabel" and not w.property(HIDDEN_PROPERTY)]
     return sorted(tops, key=order)
 
 
@@ -375,7 +378,7 @@ def _menu_items(menu: QWidget, node: Node, ctx: _Ctx) -> None:
 
 
 def _walk(w: QWidget, parent: Node, ctx: _Ctx) -> None:
-    if not _visible(w) or isinstance(w, _SKIPPED):
+    if not _visible(w) or isinstance(w, _SKIPPED) or w.property(HIDDEN_PROPERTY):
         return
     if isinstance(w, QTabWidget):
         _tabs(w.tabBar(), parent, ctx, w)

@@ -65,6 +65,20 @@ class ActError(SurfaceError):
     pass
 
 
+#: Why acting is paused (a live story run pauses when the user touches the window), or None.
+_PAUSED: str | None = None
+
+
+def set_paused(reason: str | None) -> None:
+    """Refuse ``act`` with *reason* until called with None. Snapshots stay allowed."""
+    global _PAUSED
+    _PAUSED = reason
+
+
+def paused() -> str | None:
+    return _PAUSED
+
+
 # --- input primitives (GUI thread) ------------------------------------------------------
 
 def _center(w: QWidget) -> QPoint:
@@ -504,6 +518,8 @@ def act(action: str, target=None, value=None, *, settle_ms: int = 150,
 
     if is_main_thread():
         raise RuntimeError("act() must run off the GUI thread; use act_sync() there")
+    if _PAUSED:
+        raise ActError(f"Paused: {_PAUSED}. Nothing was done; wait a little and try again.")
     t0 = time.monotonic()
     try:
         prep = run_on_main_thread(_prepare, action, target, value)
@@ -550,6 +566,8 @@ def _settle(holder: dict, settle_ms: int, timeout_s: float) -> bool:
 @gui_thread_only
 def act_sync(action: str, target=None, value=None, *, settle_ms: int = 100) -> dict:
     """GUI-thread variant: performs the input directly. Must not open a modal exec()."""
+    if _PAUSED:
+        raise ActError(f"Paused: {_PAUSED}. Nothing was done; wait a little and try again.")
     t0 = time.monotonic()
     prep = _prepare(action, target, value)
     holder: dict[str, Any] = {}
