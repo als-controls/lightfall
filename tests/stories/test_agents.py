@@ -107,3 +107,52 @@ def test_choose_picks_an_option_label_for_multiple_choice():
     assert choose(q, lambda _t: "Use your best judgement.") == "Allow once"
     assert choose(q, lambda _t: "Deny it, please") == "Deny"
     assert choose({"question": "Which seed?"}, lambda _t: "seed a") == "seed a"
+
+
+class SlowAgent(FakeAgent):
+    """Never completes a turn unless cancelled."""
+
+    def __init__(self):
+        super().__init__([])
+        self.cancelled = False
+
+    def query_sync(self, prompt):
+        self.prompts.append(prompt)
+
+    def cancel(self):
+        self.cancelled = True
+        return True
+
+
+def test_conversation_finishes_by_signal_without_pumping(qtbot):
+    from lightfall.stories.agents import Conversation
+
+    agent = FakeAgent(["one", "two"])
+    conv = Conversation(agent, "go", next_prompt=lambda t, last: "more" if t == 0 else None,
+                        answer_question=lambda q: "", deadline=time.monotonic() + 10)
+    with qtbot.waitSignal(conv.finished, timeout=3000) as sig:
+        conv.start()
+    result = sig.args[0]
+    assert agent.prompts == ["go", "more"] and result.finished and result.final_text == "two"
+
+
+def test_conversation_cancel_stops_the_agent(qtbot):
+    from lightfall.stories.agents import Conversation
+
+    agent = SlowAgent()
+    conv = Conversation(agent, "go", next_prompt=lambda t, last: None,
+                        answer_question=lambda q: "", deadline=time.monotonic() + 10)
+    conv.start()
+    with qtbot.waitSignal(conv.finished, timeout=1000):
+        conv.cancel()
+    assert agent.cancelled and conv.result.errors == ["aborted"] and not conv.result.finished
+
+
+def test_conversation_times_out(qtbot):
+    from lightfall.stories.agents import Conversation
+
+    conv = Conversation(SlowAgent(), "go", next_prompt=lambda t, last: None,
+                        answer_question=lambda q: "", deadline=time.monotonic() + 0.2)
+    with qtbot.waitSignal(conv.finished, timeout=3000):
+        conv.start()
+    assert conv.result.errors == ["timed out"]

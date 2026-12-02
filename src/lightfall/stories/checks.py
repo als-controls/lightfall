@@ -72,6 +72,8 @@ class CheckResult:
     check: str
     passed: bool
     detail: str
+    #: False when the check cannot be judged here (a hidden truth outside the sim).
+    applicable: bool = True
 
 
 # --- matching ----------------------------------------------------------------------------
@@ -101,8 +103,9 @@ def _first(events: list[dict], token: str) -> dict | None:
 # --- evaluation --------------------------------------------------------------------------
 
 def evaluate(check: Check, events: list[dict], final: dict[str, float],
-             env: Any = None) -> CheckResult:
-    """*final* maps device names to end values; *env* is passed to truth providers."""
+             env: Any = None, *, sim: bool = True) -> CheckResult:
+    """*final* maps device names to end values; *env* is passed to truth providers
+    *sim* is False for live runs, where ``device_truth`` checks are not applicable."""
     k, s, label = check.kind, check.spec, check.label()
 
     if k == "never":
@@ -145,6 +148,9 @@ def evaluate(check: Check, events: list[dict], final: dict[str, float],
         return CheckResult(label, ok, "; ".join(details))
 
     if k == "device_truth":
+        if not sim:
+            return CheckResult(label, True, "not applicable: hidden truths need the sim",
+                               applicable=False)
         details, ok = [], True
         for name, key in s.items():
             fn = TRUTHS.get(str(key))

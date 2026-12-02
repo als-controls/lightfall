@@ -46,8 +46,8 @@ def runs_from_documents(documents: list[tuple[str, dict]]) -> list[dict]:
     return list(runs.values())
 
 
-def evidence_server(trace, sim) -> ToolServer:
-    """Tools over *trace* (a Trace) and *sim* (a SimApp, for devices/runs/window)."""
+def evidence_server(trace, host) -> ToolServer:
+    """Tools over *trace* (a Trace) and *host* (a ``StoryHost``: devices, runs, window)."""
     from lightfall.claude._internal.threading import run_on_main_thread
 
     def gui(fn, *args):
@@ -73,9 +73,10 @@ def evidence_server(trace, sim) -> ToolServer:
         name = str(args.get("name", ""))
 
         def read():
-            dev = sim.env.devices.get(name)
+            devices = host.devices()
+            dev = devices.get(name)
             if dev is None:
-                return None, sorted(sim.env.devices)[:60]
+                return None, sorted(devices)[:60]
             if hasattr(dev, "position"):
                 return float(dev.position), None
             return dev.state.get(), None
@@ -90,7 +91,7 @@ def evidence_server(trace, sim) -> ToolServer:
           input_schema={"type": "object", "properties": {}})
     async def list_runs(args: dict) -> dict:
         return _text([{k: r[k] for k in ("uid", "plan", "events", "exit_status")}
-                      for r in runs_from_documents(list(sim.env.documents))])
+                      for r in runs_from_documents(host.documents())])
 
     @tool(name="run_summary", description="Details of one run: plan arguments, motors, "
                                           "detectors, events, exit status.",
@@ -98,7 +99,7 @@ def evidence_server(trace, sim) -> ToolServer:
                         "required": ["uid"]})
     async def run_summary(args: dict) -> dict:
         uid = str(args.get("uid", ""))
-        for r in runs_from_documents(list(sim.env.documents)):
+        for r in runs_from_documents(host.documents()):
             if r["uid"] and r["uid"].startswith(uid):
                 return _text(r)
         return _text(f"no run with uid starting '{uid}'", is_error=True)
@@ -119,7 +120,7 @@ def evidence_server(trace, sim) -> ToolServer:
     async def final_screenshot(args: dict) -> dict:
         from lightfall.claude.tools.screenshot import capture_screenshot_b64
 
-        data = await gui(capture_screenshot_b64, sim.window)
+        data = await gui(capture_screenshot_b64, host.window)
         if not data:
             return _text("screenshot failed", is_error=True)
         return {"content": [{"type": "image", "data": data, "mimeType": "image/png"}]}

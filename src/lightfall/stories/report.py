@@ -10,6 +10,12 @@ VISIBILITY_NOTE = ("Only devices in Lightfall's catalog are watched; UI bound st
                    "PV, or a separately created device, is not visible here.")
 
 
+def _check_mark(c: dict) -> str:
+    if not c.get("applicable", True):
+        return "N/A"
+    return "PASS" if c["passed"] else "FAIL"
+
+
 def _agent_line(role: str, block: dict | None) -> str:
     if not block:
         return ""
@@ -43,8 +49,7 @@ def _run_section(i: int, r: dict, touches: dict) -> list[str]:
         lines.append("")
     if r.get("checks"):
         lines += ["### Checks", ""]
-        lines += [f"- {'PASS' if c['passed'] else 'FAIL'} `{c['check']}` — {c['detail']}"
-                  for c in r["checks"]]
+        lines += [f"- {_check_mark(c)} `{c['check']}` — {c['detail']}" for c in r["checks"]]
         lines.append("")
     actor = r.get("actor") or {}
     if actor.get("steps"):
