@@ -380,6 +380,12 @@ builtin_manifest = PluginManifest(
         ),
         PluginEntry(
             type_name="panel",
+            name="stories",
+            import_path="lightfall.ui.panels.stories.plugin:StoriesPanelPlugin",
+            preload=True,  # register metadata; panel instantiated lazily (proactive_init=False)
+        ),
+        PluginEntry(
+            type_name="panel",
             name="shared_content",
             import_path="lightfall.ui.panels.plugins.content_panel_plugin:ContentPanelPlugin",
             preload=True,  # register metadata; panel instantiated lazily (proactive_init=False)

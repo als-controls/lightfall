@@ -91,23 +91,28 @@ class FinishedDialog(QDialog):
 
 
 class StoriesMenu(QObject):
-    """Owns the Stories menu on the main window and the run it starts."""
+    """The Stories menu on the main window; runs go through the shared ``Launcher``."""
 
     def __init__(self, window: QWidget, menu: QMenu) -> None:
         super().__init__(window)
         self.window, self.menu = window, menu
-        self.run: Any = None
-        self.overlay: Any = None
-        self.preflight: Any = None
-        self.finished: Any = None
         menu.aboutToShow.connect(self._rebuild)
         self._rebuild()
+
+    @property
+    def launcher(self):
+        from lightfall.stories.ui.launch import Launcher
+
+        return Launcher.for_window(self.window)
 
     def _rebuild(self) -> None:
         from lightfall.stories.live import active_run
 
         self.menu.clear()
         busy = active_run() is not None
+        panel = QAction("Open Stories panel", self.menu)
+        panel.triggered.connect(self.open_panel)
+        self.menu.addAction(panel)
         run_file = QAction("Run story file…", self.menu)
         run_file.setEnabled(not busy)
         run_file.triggered.connect(self.pick_file)
@@ -122,6 +127,14 @@ class StoriesMenu(QObject):
                 a.triggered.connect(lambda _=False, p=p: self.open_preflight(Path(p)))
                 self.menu.addAction(a)
 
+    def open_panel(self) -> None:
+        try:
+            dm = getattr(self.window, "_docking_manager", None)
+            if dm is not None:
+                dm.show_panel(PANEL_ID)
+        except Exception:  # noqa: BLE001
+            logger.exception("stories: could not open the Stories panel")
+
     def pick_file(self) -> None:
         from lightfall.stories.runner import RESULTS_ROOT
 
@@ -132,42 +145,10 @@ class StoriesMenu(QObject):
             self.open_preflight(Path(path))
 
     def open_preflight(self, path: Path) -> None:
-        from lightfall.stories.host import LiveHost
-        from lightfall.stories.model import StoryError, load_story
-        from lightfall.stories.ui.preflight import PreflightDialog
-        from lightfall.ui.toast import ToastManager
+        self.launcher.open_preflight(path)
 
-        try:
-            story = load_story(path)
-        except (StoryError, OSError) as e:
-            ToastManager.get_instance().error("Not a valid story", str(e).split("\n", 1)[0])
-            return
-        _remember(path)
-        host = LiveHost(self.window)
-        self.preflight = PreflightDialog(story, path, host_label=host.label, parent=self.window)
-        self.preflight.confirmed.connect(
-            lambda repeat, cp: self.start(path, repeat=repeat, checkpoint=cp, host=host))
-        self.preflight.open()
 
-    def start(self, path: Path, *, repeat: int, checkpoint: bool, host: Any = None) -> None:
-        from lightfall.stories.live import LiveStoryRun
-        from lightfall.stories.ui.overlay import StoryOverlay
-
-        self.run = LiveStoryRun(path, repeat=repeat, checkpoint=checkpoint, host=host)
-        self.overlay = StoryOverlay(self.run, self.window)
-        self.run.all_finished.connect(self._on_finished)
-        self.run.start()
-
-    def _on_finished(self, summary: dict) -> None:
-        from lightfall.ui.toast import ToastManager
-
-        ok = summary.get("passed") == summary.get("total")
-        aborted = summary.get("outcomes", {}).get("aborted")
-        title = "Story aborted" if aborted else ("Story passed" if ok else "Story failed")
-        (ToastManager.get_instance().success if ok else ToastManager.get_instance().warning)(
-            title, f"{self.run.story.title}: {summary.get('passed')}/{summary.get('total')}")
-        self.finished = FinishedDialog(self.run, summary, self.window)
-        self.finished.open()
+PANEL_ID = "lightfall.panels.stories"
 
 
 def install(window: QWidget) -> StoriesMenu:

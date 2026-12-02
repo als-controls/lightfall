@@ -42,6 +42,11 @@ class Trace:
         self._lock = threading.Lock()
         self._fh = open(path, "w", encoding="utf-8") if path else None  # noqa: SIM115
         self.path = path
+        self._listeners: list = []
+
+    def add_listener(self, fn) -> None:
+        """Call *fn(event)* for every event added from now on, on the adding thread."""
+        self._listeners.append(fn)
 
     def add(self, kind: str, **fields: Any) -> dict:
         event = {"t": round(time.monotonic() - self.t0, 3), "kind": kind,
@@ -51,6 +56,11 @@ class Trace:
             if self._fh is not None:
                 self._fh.write(json.dumps(event, default=str) + "\n")
                 self._fh.flush()
+        for fn in list(self._listeners):
+            try:
+                fn(event)
+            except Exception:  # noqa: BLE001 - a viewer must never break the trace
+                logger.debug("trace listener failed", exc_info=True)
         return event
 
     def close(self) -> None:
