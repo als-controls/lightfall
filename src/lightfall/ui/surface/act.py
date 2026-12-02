@@ -79,6 +79,30 @@ def paused() -> str | None:
     return _PAUSED
 
 
+#: The surface's own input is not "the user": while an act runs, and briefly after, input
+#: events come from us. (QTest input reaches widgets through the window-system interface,
+#: so Qt marks it spontaneous exactly like real input.)
+_ACTING = 0
+_QUIET_UNTIL = 0.0
+GRACE_S = 0.75
+
+
+def acting() -> bool:
+    """True while the surface is performing input, and for ``GRACE_S`` after."""
+    return _ACTING > 0 or time.monotonic() < _QUIET_UNTIL
+
+
+def _begin_input() -> None:
+    global _ACTING
+    _ACTING += 1
+
+
+def _end_input() -> None:
+    global _ACTING, _QUIET_UNTIL
+    _ACTING = max(0, _ACTING - 1)
+    _QUIET_UNTIL = time.monotonic() + GRACE_S
+
+
 # --- input primitives (GUI thread) ------------------------------------------------------
 
 def _center(w: QWidget) -> QPoint:
@@ -538,8 +562,12 @@ def act(action: str, target=None, value=None, *, settle_ms: int = 150,
         finally:
             holder["done"] = True
 
-    run_on_main_thread(lambda: QTimer.singleShot(0, perform))
-    settled = _settle(holder, settle_ms, timeout_s)
+    _begin_input()
+    try:
+        run_on_main_thread(lambda: QTimer.singleShot(0, perform))
+        settled = _settle(holder, settle_ms, timeout_s)
+    finally:
+        _end_input()
     return run_on_main_thread(_finish, prep, t0, holder, settled)
 
 
@@ -571,13 +599,17 @@ def act_sync(action: str, target=None, value=None, *, settle_ms: int = 100) -> d
     t0 = time.monotonic()
     prep = _prepare(action, target, value)
     holder: dict[str, Any] = {}
+    _begin_input()
     try:
-        holder["result"] = prep["perform"]()
-    except SurfaceError as e:
-        holder["error"] = str(e)
-    end = time.monotonic() + settle_ms / 1000
-    while time.monotonic() < end:
-        QApplication.processEvents()
-        time.sleep(0.01)
+        try:
+            holder["result"] = prep["perform"]()
+        except SurfaceError as e:
+            holder["error"] = str(e)
+        end = time.monotonic() + settle_ms / 1000
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+    finally:
+        _end_input()
     return _finish(prep, t0, holder, True)
 

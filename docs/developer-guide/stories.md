@@ -74,7 +74,9 @@ Each agent session spends tokens; the report shows the cost per agent.
 - `lightfall.stories.ui`: the preflight dialog, the overlay (border, banner, Abort,
   `Ctrl+Shift+Q`), the pause on real input, and the finished dialog with the checkpoint
   restore.
-  - Real input is told from the actor's by `QEvent.spontaneous()`.
+  - Real input is spontaneous input that arrives while the surface is not acting
+    (`lightfall.ui.surface.act.acting()`, which covers each act plus 0.75 s). QTest input
+    is marked spontaneous too, so the flag alone cannot tell the actor from the user.
   - A pause sets `lightfall.ui.surface.act.set_paused(...)`, and `ui_act` refuses until
     Resume.
   - Widgets with the `lightfall_surface_hidden` property (the overlay) are left out of the

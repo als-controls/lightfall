@@ -180,3 +180,24 @@ def test_stories_menu_sits_before_help(qtbot, monkeypatch, story_file):
     assert titles == ["&File", "&Stories", "&Help"]
     sm.pick_file()
     assert opened == [Path(story_file)]
+
+
+def test_input_while_the_surface_acts_does_not_pause(qtbot, story_file, monkeypatch):
+    from lightfall.stories.model import load_story
+    from lightfall.stories.ui.overlay import StoryOverlay
+
+    w = _window(qtbot)
+    run = FakeRun(load_story(story_file))
+    overlay = StoryOverlay(run, w)
+    run.stage_changed.emit("act")
+    edit = w.findChild(QLineEdit)
+    surface_act._begin_input()
+    overlay.watcher.eventFilter(edit, Spontaneous())   # the actor's own QTest click
+    surface_act._end_input()
+    overlay.watcher.eventFilter(edit, Spontaneous())   # still inside the grace period
+    assert surface_act.paused() is None
+    monkeypatch.setattr(surface_act, "_QUIET_UNTIL", 0.0)
+    overlay.watcher.eventFilter(edit, Spontaneous())   # later: the user
+    assert surface_act.paused() is not None
+    overlay.resume()
+    run.stage_changed.emit("done")

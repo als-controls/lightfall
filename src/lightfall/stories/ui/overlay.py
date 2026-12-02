@@ -1,8 +1,9 @@
 """While a story drives the live window: a border and banner with a large Abort, an
 Abort shortcut, and pausing when the user touches the window (spec §10.2).
 
-Real input is told from the actor's by ``QEvent.spontaneous()``: events that come from
-the window system are spontaneous; QTest-posted input (the surface) is not. Pausing
+Real input is spontaneous input that arrives while the surface is not acting
+(``surface.act.acting()``): QTest's input goes through the window-system interface too, so
+``spontaneous()`` alone cannot tell the actor from the user. Pausing
 cannot freeze an agent mid-turn; it makes the surface refuse ``ui_act`` until Resume."""
 
 from __future__ import annotations
@@ -113,7 +114,7 @@ class InputWatcher(QObject):
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API
         if (self.enabled and event.type() in _INPUT and event.spontaneous()
-                and not self._ours(obj)):
+                and not surface_act.acting() and not self._ours(obj)):
             self._on_input()
         return False  # never swallow the user's input
 
