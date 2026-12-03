@@ -97,7 +97,12 @@ def run_once(story_path: Path, seed: str | None, run_dir: Path, opts: RunOptions
         with SimApp(seed=seed, role=story.sim.role, workdir=run_dir / "work") as sim:
             host = SimHost(sim)
             _apply_sim_set(sim, story.sim.set)
+            _seed_logbook(story.sim.logbook)
             attach_engine(trace)
+            if story.sim.faults:
+                from lightfall.stories.faults import apply_faults
+
+                apply_faults(sim, story.sim.faults, trace)
             poller = StatePoller(trace, sim.env.catalog)
             # --inject prompts the assistant directly; otherwise the actor plays the user
             # in the window (for driver: assistant, it talks to the assistant panel).
@@ -140,6 +145,22 @@ def run_once(story_path: Path, seed: str | None, run_dir: Path, opts: RunOptions
     (run_dir / "result.json").write_text(json.dumps(result, indent=1, default=str),
                                          encoding="utf-8")
     return result
+
+
+def _seed_logbook(entries) -> None:
+    """Write ``sim.logbook`` entries into the run's isolated logbook (tag ``seed``)."""
+    if not entries:
+        return
+    from lightfall.auth.session import SessionManager
+    from lightfall.logbook.client import LogbookClient
+
+    client = LogbookClient.get_instance()
+    client.init()
+    user = getattr(SessionManager.get_instance().current_user, "username", None) or "anonymous"
+    book = client.get_or_create_logbook(user)
+    for e in entries:
+        eid = client.create_entry(book, title=e.title, tags=[*e.tags, "seed"])
+        client.add_fragment(eid, kind="text", content=e.text)
 
 
 def _story_id(path: Path) -> str:

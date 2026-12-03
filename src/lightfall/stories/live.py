@@ -383,4 +383,8 @@ def _ignored_sim(story) -> list[str]:
         out.append("sim.set (" + ", ".join(f"{k}={v}" for k, v in story.sim.set.items()) + ")")
     if story.sim.role != "user":
         out.append(f"sim.role ({story.sim.role})")
+    if story.sim.faults:
+        out.append("sim.faults (" + ", ".join(f.label() for f in story.sim.faults) + ")")
+    if story.sim.logbook:
+        out.append(f"sim.logbook ({len(story.sim.logbook)} entries)")
     return out
