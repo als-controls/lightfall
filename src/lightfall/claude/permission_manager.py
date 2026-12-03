@@ -77,6 +77,8 @@ class PermissionManager(QObject):
         tool_id("checkpoint_tools", "lightfall_list_checkpoints"),
         tool_id("checkpoint_tools", "lightfall_create_checkpoint"),
         tool_id("checkpoint_tools", "lightfall_compare_checkpoint"),
+        # logbook_tools agent (read-only)
+        tool_id("logbook_tools", "lightfall_read_logbook"),
         # plan_tools agent
         tool_id("plan_tools", "lightfall_list_plans"),
         tool_id("plan_tools", "lightfall_get_user_plan"),
