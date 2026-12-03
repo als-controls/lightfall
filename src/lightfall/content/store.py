@@ -31,7 +31,7 @@ from lightfall.scopes.cache import write_json_atomic
 from lightfall.scopes.client import ContentItem, ContentListing
 from lightfall.utils.logging import logger
 
-CONTENT_TYPES = ("plan", "plugin", "agent", "skill")
+CONTENT_TYPES = ("plan", "plugin", "agent", "skill", "story")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")  # lightfall_logbook.content_api._NAME
 _UNSAFE = re.compile(r"[^A-Za-z0-9._@-]")
 # Older servers don't list the declared counts; these are the server's default policy.

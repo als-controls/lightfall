@@ -2,7 +2,8 @@
 
 A bundle is a zip whose layout round-trips through ``lightfall.content.sources``:
 plan ``<name>.py``; plugin ``<name>.py`` or the package folder's contents; agent one
-``<name>.md``; skill the folder's contents with ``SKILL.md`` at the root. The zip is built
+``<name>.md``; skill the folder's contents with ``SKILL.md`` at the root; story one
+``<name>.story.yaml``. The zip is built
 once and hashed; the bytes that were hashed (and shown to the user) are the bytes uploaded.
 """
 from __future__ import annotations
@@ -37,7 +38,7 @@ _MB = 1024 * 1024
 class LocalItem:
     type: str
     name: str
-    path: Path  # plan .py; plugin .py or folder; agent .md; skill folder
+    path: Path  # plan .py; plugin .py or folder; agent .md; skill folder; story .story.yaml
 
 
 @dataclass(frozen=True)
@@ -58,7 +59,8 @@ def default_root() -> Path:
 
 
 def local_items(root: Path | None = None) -> list[LocalItem]:
-    """The user's local plans, plugins, agents and skills under ``root`` (default ~/lightfall)."""
+    """The user's local plans, plugins, agents, skills and stories under ``root``
+    (default ~/lightfall). Stories are the top-level files in ``stories/``."""
     root = root if root is not None else default_root()
     found: list[LocalItem] = []
 
@@ -94,6 +96,10 @@ def local_items(root: Path | None = None) -> list[LocalItem]:
     for p in entries("skills"):
         if p.is_dir() and (p / "SKILL.md").is_file():
             add("skill", p.name, p)
+    from lightfall.stories.sources import local_story_files, story_name
+
+    for p in local_story_files(root / "stories"):
+        add("story", story_name(p), p)
     return found
 
 
@@ -120,6 +126,8 @@ def _members(item: LocalItem) -> list[tuple[str, Path]]:
         return [(f"{item.name}.py", item.path)]
     if item.type == "agent" and item.path.is_file():
         return [(f"{item.name}.md", item.path)]
+    if item.type == "story" and item.path.is_file():
+        return [(f"{item.name}.story.yaml", item.path)]
     if item.type in ("plugin", "skill") and item.path.is_dir():
         return _walk(item.path, skip_drafts=item.type == "skill")
     raise ValueError(f"cannot bundle {item.type} {item.name!r} from {item.path}")
