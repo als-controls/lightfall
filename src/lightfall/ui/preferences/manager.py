@@ -564,6 +564,38 @@ class PreferencesManager(QObject):
         getter = getattr(cm, "user_preferences", None)
         return getter() if callable(getter) else {}
 
+    def get_for_user(self, key: str, identity: str | None, default: Any = None) -> tuple[Any, str]:
+        """Read ``key`` as ``identity``'s scope chain resolves it, even before activation.
+
+        Returns ``(value, source)`` where source is ``"scoped"`` (the active backend
+        serves this user), ``"scope-cache"`` (last session's on-disk snapshots, read
+        without network or Qt, so callable from a login worker thread), or ``"local"``
+        (no scope value known: the pre-scope read path, then ``default``).
+
+        For login-time readers that run before ``activate_scopes``: e.g. the service-key
+        mint, which cannot wait for a live fetch because the fetch authenticates with the
+        logbook key that mint produces.
+        """
+        from lightfall.scopes.store import MISSING
+
+        scoped = self._scoped
+        if scoped is not None and identity is not None and scoped.serves(identity, scoped.bind):
+            return self.get(key, default), "scoped"
+        if identity and os.environ.get("LIGHTFALL_SCOPES_DISABLED") != "1":
+            try:
+                from lightfall.scopes import scopes_available
+
+                if scopes_available():
+                    value = _cached_scope_value(key, identity)
+                    if value is not MISSING and value is not None:
+                        return value, "scope-cache"
+            except Exception as e:  # a corrupt or foreign cache must not break login
+                logger.debug("scope-cache read of {} failed: {}", key, e)
+        value = self._pre_scope_get(key, MISSING)
+        if value is MISSING or value is None:
+            return default, "local"
+        return value, "local"
+
     def activate_scopes(self, identity: str, bind: str) -> bool:
         """Resolve non-local preferences through the scope chain for `identity`.
 
@@ -931,3 +963,29 @@ class PreferencesManager(QObject):
             prefs[key] = self.get(key)
 
         return prefs
+
+
+def _cached_scope_value(key: str, identity: str, *, cache_dir: Path | None = None,
+                        bind: str | None = None) -> Any:
+    """``key`` resolved through ``identity``'s last cached scope chain, or MISSING.
+
+    Files only (no network, no Qt objects): safe from a worker thread. Uses the cached
+    chain's approved specs, like ScopedBackend does once a fetch lands.
+    """
+    from lightfall.scopes.cache import SnapshotCache
+    from lightfall.scopes.keys import client_registry
+    from lightfall.scopes.state import cached_state
+    from lightfall.scopes.store import MISSING, ScopedStore
+
+    if cache_dir is None:
+        from lightfall.scopes.site import default_cache_dir
+
+        cache_dir = default_cache_dir()
+    if bind is None:
+        from lightfall.scopes.site import get_site_bind
+
+        bind = get_site_bind()
+    state = cached_state(SnapshotCache(cache_dir), bind, identity)
+    if state is None:
+        return MISSING
+    return ScopedStore(client_registry(state.chain.specs), state).value(key)

@@ -206,6 +206,9 @@ class LFApplication(QObject):
         configure_logging(
             level=log_level, log_file=log_file, mute_debug_modules=("bcsophyd",)
         )
+        from lightfall.auth.log_sink import add_auth_log_sink
+
+        add_auth_log_sink()
         logger.info("Initializing Lightfall application")
 
         # NOTE: Windows AppUserModelID is set in main.py BEFORE any Qt imports.

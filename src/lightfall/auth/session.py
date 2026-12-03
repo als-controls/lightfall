@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
@@ -158,6 +158,10 @@ class SessionManager(QObject):
     state_changed = Signal(AuthState, AuthState)  # new, old
     user_changed = Signal(User)
     offline_mode_changed = Signal(bool)
+    # Service-key expiry (auth-v2 keys are minted once, at login, with no renewal).
+    # Each fires once per minted key: (service, expires_at).
+    service_key_expiring = Signal(str, object)
+    service_key_expired = Signal(str, object)
 
     _instance: SessionManager | None = None
     _lock = threading.RLock()
@@ -190,6 +194,15 @@ class SessionManager(QObject):
         # _mint_all_service_keys; consumed by logout(); cleared on logout
         # completion or on reset().
         self._id_token_for_logout: str | None = None
+
+        # (service, first_eight, stage) already announced; stage is "expiring"/"expired".
+        self._expiry_announced: set[tuple[str, str, str]] = set()
+        # Polls key expiry. Created and started here (GUI thread): attach_session runs
+        # on a worker thread, where a QTimer can't be started.
+        self._expiry_timer = QTimer(self)
+        self._expiry_timer.setInterval(self.EXPIRY_CHECK_INTERVAL_MS)
+        self._expiry_timer.timeout.connect(self.check_service_key_expiry)
+        self._expiry_timer.start()
 
         # Reconnection timer for offline mode
         self._reconnect_timer = QTimer(self)
@@ -279,6 +292,58 @@ class SessionManager(QObject):
                 self._leased_services.add(service)
             return minted
 
+    EXPIRY_WARNING = timedelta(minutes=15)
+    EXPIRY_CHECK_INTERVAL_MS = 60_000
+
+    def check_service_key_expiry(self, now: datetime | None = None) -> None:
+        """Announce keys that expire within EXPIRY_WARNING, or have expired.
+
+        Emits service_key_expiring / service_key_expired at most once per minted key
+        (a re-login mints new keys, with new first_eight, which are announced afresh).
+        """
+        now = now or datetime.now(UTC)
+        with self._keys_lock:
+            keys = list(self._service_keys.items())
+        for service, minted in keys:
+            if minted.expires_at is None:
+                continue
+            if now >= minted.expires_at:
+                self._announce_expiry(service, minted, "expired")
+            elif minted.expires_at - now <= self.EXPIRY_WARNING:
+                self._announce_expiry(service, minted, "expiring")
+
+    def note_unauthorized(self, service: str) -> None:
+        """A request to ``service`` got 401. If its session key has expired, say so.
+
+        Turns the server's bare "Requires scopes [...]. Request had scopes []" into a
+        clear "session key expired, sign in again" (log + service_key_expired).
+        """
+        with self._keys_lock:
+            minted = self._service_keys.get(service)
+        if minted is not None and minted.is_expired:
+            self._announce_expiry(service, minted, "expired")
+
+    def _announce_expiry(self, service: str, minted: MintedKey, stage: str) -> None:
+        mark = (service, minted.first_eight, stage)
+        with self._keys_lock:
+            if mark in self._expiry_announced:
+                return
+            self._expiry_announced.add(mark)
+        when = minted.expires_at.isoformat() if minted.expires_at else "?"
+        if stage == "expired":
+            logger.warning(
+                "session key for {} (first_eight={}) expired at {}: requests to it are "
+                "now unauthenticated (401). Sign in to Lightfall again.",
+                service, minted.first_eight, when,
+            )
+            self.service_key_expired.emit(service, minted.expires_at)
+        else:
+            logger.warning(
+                "session key for {} (first_eight={}) expires at {}. Sign in again before "
+                "then to keep access.", service, minted.first_eight, when,
+            )
+            self.service_key_expiring.emit(service, minted.expires_at)
+
     # Default scopes per service. See spec §"Scopes".
     #
     # Tiled validates requested scopes against `principal.roles[*].scopes`
@@ -308,7 +373,7 @@ class SessionManager(QObject):
     _SESSION_KEY_LIFETIME = 604800  # 7 days, per spec
 
     @classmethod
-    def _session_key_lifetime(cls) -> int:
+    def _session_key_lifetime(cls, identity: str | None = None) -> int:
         """Return the mint TTL in seconds from preferences.
 
         Defaults to the spec's 7 days. A shorter value (set in the Tiled
@@ -316,17 +381,51 @@ class SessionManager(QObject):
         constantly and week-long keys pile up against the server's
         per-principal cap. Headless contexts without a preferences subsystem
         fall back to the default.
+
+        The mint runs at login, before scoped preferences activate (and it must:
+        the scope fetch authenticates with the logbook key minted here). So the
+        value is resolved through ``identity``'s scope chain from last session's
+        cache, not the plain pre-scope read, which would return a stale local
+        value that the Preferences page no longer shows (see
+        PreferencesManager.get_for_user).
         """
+        key = "tiled_session_key_lifetime"
         try:
             from lightfall.ui.preferences.manager import PreferencesManager
 
             prefs = PreferencesManager.get_instance()
-            lifetime = int(prefs.get("tiled_session_key_lifetime", cls._SESSION_KEY_LIFETIME))
+            get_for_user = getattr(prefs, "get_for_user", None)
+            if get_for_user is None:  # older/fake managers
+                raw, source = prefs.get(key, cls._SESSION_KEY_LIFETIME), "local"
+            else:
+                raw, source = get_for_user(key, identity, cls._SESSION_KEY_LIFETIME)
+                if source != "local":
+                    cls._log_local_disagreement(prefs, key, raw, source)
+            lifetime = int(raw)
             if lifetime > 0:
+                logger.info("session key lifetime {}s (from {})", lifetime, source)
                 return lifetime
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("session key lifetime unavailable ({}); using default", e)
         return cls._SESSION_KEY_LIFETIME
+
+    @staticmethod
+    def _log_local_disagreement(prefs: Any, key: str, value: Any, source: str) -> None:
+        """Warn when this machine's local value differs from the scoped one used.
+
+        The local value is left alone: it is what this console falls back to offline,
+        and deleting a user's file value silently is worse than a log line.
+        """
+        try:
+            local = prefs._pre_scope_get(key, None)
+        except Exception:
+            return
+        if local is not None and local != value:
+            logger.warning(
+                "{}: local config has {!r} but the scoped value is {!r} ({}); using the "
+                "scoped value. The local value only applies when scopes are unavailable.",
+                key, local, value, source,
+            )
 
     def _mint_all_service_keys(self, bearer_token: str) -> None:
         """Mint a session key per configured service in sequence.
@@ -366,7 +465,10 @@ class SessionManager(QObject):
         )
         note = f"lightfall {hostname} {sub}"
 
-        lifetime = self._session_key_lifetime()
+        username = (
+            self._session.user.username if self._session and self._session.user else None
+        )
+        lifetime = self._session_key_lifetime(username)
         for service, url in urls.items():
             scopes = self._SERVICE_SCOPES.get(service)
             if scopes is None:

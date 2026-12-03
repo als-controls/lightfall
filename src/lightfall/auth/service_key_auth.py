@@ -42,17 +42,27 @@ class ServiceKeyAuth(httpx.Auth):
         request.headers["Authorization"] = f"Apikey {secret}"
         return True
 
+    def _check_response(self, response: object) -> None:
+        """On 401, let SessionManager say whether this service's key has expired."""
+        if getattr(response, "status_code", None) == 401:
+            try:
+                SessionManager.get_instance().note_unauthorized(self._service)
+            except Exception:
+                pass  # diagnostics only; never mask the response
+
     def sync_auth_flow(
         self, request: httpx.Request
     ) -> Generator[httpx.Request, httpx.Response, None]:
         self._set_header(request)
-        yield request
+        response = yield request
+        self._check_response(response)
 
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         self._set_header(request)
-        yield request
+        response = yield request
+        self._check_response(response)
 
 
 class StaticApiKeyAuth(httpx.Auth):
@@ -112,6 +122,7 @@ def _tiled_classes() -> tuple[type, type]:
                 "__doc__": "ServiceKeyAuth on tiled's httpx flavour.",
                 "__init__": ServiceKeyAuth.__init__,
                 "_set_header": ServiceKeyAuth._set_header,
+                "_check_response": ServiceKeyAuth._check_response,
                 "sync_auth_flow": ServiceKeyAuth.sync_auth_flow,
                 "async_auth_flow": ServiceKeyAuth.async_auth_flow,
             },

@@ -93,6 +93,7 @@ def mint_service_key(
     }
     if proxy:
         post_kwargs["proxy"] = proxy
+    requested_at = datetime.now(UTC)
     response = httpx.post(url, **post_kwargs)
     if response.status_code >= 400:
         # Capture the response body so the caller's log shows the actual
@@ -131,8 +132,39 @@ def mint_service_key(
         scopes=tuple(body.get("scopes", scopes)),
         note=body.get("note"),
     )
-    logger.info("minted service key first_eight={} note='{}'", minted.first_eight, minted.note)
+    _log_granted_lifetime(url, minted, expires_in, requested_at)
     return minted
+
+
+# Servers round expiration to the second and clocks drift; under this, "granted less"
+# is noise rather than a server-side cap.
+GRANT_SHORTFALL_TOLERANCE_S = 60
+
+
+def _log_granted_lifetime(
+    url: str, minted: MintedKey, requested_s: int, requested_at: datetime
+) -> None:
+    """Log requested vs granted TTL at INFO; WARN when the server granted less.
+
+    Identifies the key by first_eight only; the secret is never logged.
+    """
+    if minted.expires_at is None:
+        logger.info(
+            "minted service key first_eight={} url={} requested={}s granted=<no expiry "
+            "reported> note='{}'", minted.first_eight, url, requested_s, minted.note,
+        )
+        return
+    granted_s = int((minted.expires_at - requested_at).total_seconds())
+    logger.info(
+        "minted service key first_eight={} url={} requested={}s granted={}s expires_at={} "
+        "note='{}'", minted.first_eight, url, requested_s, granted_s,
+        minted.expires_at.isoformat(), minted.note,
+    )
+    if granted_s < requested_s - GRANT_SHORTFALL_TOLERANCE_S:
+        logger.warning(
+            "service key first_eight={} from {} was granted {}s but {}s was requested: "
+            "the server capped the lifetime", minted.first_eight, url, granted_s, requested_s,
+        )
 
 
 def revoke_service_key(
