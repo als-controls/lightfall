@@ -12,11 +12,11 @@ From least to most specific:
 | Source | What it is |
 |--------|------------|
 | **core** | Built into Lightfall itself. |
-| **package** | Installed Python packages (`lightfall-*` plugins) that register plans, plugins, agents or skills. |
+| **package** | Installed Python packages (`lightfall-*` plugins) that register plans, plugins, agents, skills or stories. |
 | **facility** | Content published for the whole facility. |
 | **beamline** | Content published for your beamline, e.g. `beamline:7.0.1`. |
 | **branch** | Content published for your branch, e.g. `branch:7.0.1.1`. |
-| **local** | Your own files in `~/lightfall/` (`plans/`, `plugins/`, `agents/`, `skills/`). |
+| **local** | Your own files in `~/lightfall/` (`plans/`, `plugins/`, `agents/`, `skills/`, `stories/`). |
 
 Facility, beamline and branch content is *published* centrally and *synced* to
 the machine in the background. Once synced it sits in a local store and is
@@ -24,6 +24,10 @@ read-only: you can't edit it in place, and it is never committed to your
 `~/lightfall` repository.
 
 Publishing is described under "Publishing shared content" below.
+
+Stories are listed in the Stories panel rather than loaded, so they don't override each
+other: every tier's stories are shown, and the same story name in two places is marked.
+See the *Stories* page.
 
 ## Precedence
 

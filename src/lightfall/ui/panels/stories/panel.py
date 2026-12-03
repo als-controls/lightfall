@@ -31,6 +31,7 @@ from lightfall.ui.panels.stories.run_view import RunView
 from lightfall.ui.surface.tree import HIDDEN_PROPERTY
 from lightfall.utils.logging import logger
 
+
 def _default_client() -> Any:
     from lightfall.scopes.client import ScopesClient
 

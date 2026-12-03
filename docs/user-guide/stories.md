@@ -112,6 +112,38 @@ it runs, this tab shows:
 - **Rerun** and **Rerun ×n** run the story again;
 - **Restore checkpoint** puts moved positioners back after the latest live run.
 
+## Where stories come from
+
+The library lists stories from four places, in this order:
+
+| Source | What it is | Can you edit it? |
+|--------|------------|------------------|
+| **My stories** | `~/lightfall/stories/` | Yes |
+| **Shared: branch / beamline / facility** | Stories published to a scope, synced to this machine like other shared content | No: save a copy to my stories |
+| **Plugins** | Stories a `lightfall-*` package ships, for example the 7.0.1.1 endstation's reflection-alignment story | No: save a copy to my stories |
+| **Added folders, recent files** | Folders you add with **Add folder…**, and files you ran from elsewhere | If the folder is writable |
+
+Shared stories show their revision (`r3`). The same story (by name or title) in two
+places is marked, so you can see that the branch has a copy of your story, or that you
+have edited a copy of a shared one. A story's history carries over when a new revision
+of it is published; results of an older revision are marked "earlier version".
+
+### Publishing a story
+
+Maintainers can share a story with everyone at the beamline:
+
+1. Select a story in **My stories** and click **Publish…** (shown only when you can
+   publish to some scope). The file name is the story's shared name, so it must use only
+   letters, digits, `.`, `_` and `-`.
+2. The Shared Content publish dialog opens. Pick the scope (branch, beamline or facility),
+   check the bundle, write a short message, and publish.
+3. After the next content sync, everyone at that scope sees it under **Shared: …**, guests
+   included.
+
+To change a shared story, save a copy to my stories, edit it, and publish again: that is
+the next revision. History and **Retract** are in the Shared Content panel (**Show in
+Shared Content** on a shared story), under its new **Stories** group.
+
 ## Results
 
 Each run writes a folder under `~/lightfall/stories/results/`:
