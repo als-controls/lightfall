@@ -43,7 +43,8 @@ def panel(qtbot, dirs, monkeypatch):
     monkeypatch.setattr(models, "user_stories_dir", lambda: user)
     monkeypatch.setattr("lightfall.stories.suggest.known_names",
                         lambda: (["sample_lift", "DetectorDiodeCurrent"], ["scan", "count"]))
-    p = StoriesPanel(user_dir=user, extra_folders=[shared], results_root=results, recent=[])
+    p = StoriesPanel(user_dir=user, extra_folders=[shared], results_root=results, recent=[],
+                     shared=[], plugins=[])
     qtbot.addWidget(p)
     return p
 

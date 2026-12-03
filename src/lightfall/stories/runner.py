@@ -88,6 +88,7 @@ def run_once(story_path: Path, seed: str | None, run_dir: Path, opts: RunOptions
     story = load_story(story_path)
     result: dict[str, Any] = {"story": story.title, "file": str(story_path),
                               "hash": story_hash(story_path), "seed": seed,
+                              "story_id": _story_id(story_path),
                               "role": story.sim.role, "started": datetime.now().isoformat(),
                               "inject": opts.inject, **{"lightfall": lightfall_version()}}
     trace = Trace(run_dir / "trace.jsonl")
@@ -139,6 +140,15 @@ def run_once(story_path: Path, seed: str | None, run_dir: Path, opts: RunOptions
     (run_dir / "result.json").write_text(json.dumps(result, indent=1, default=str),
                                          encoding="utf-8")
     return result
+
+
+def _story_id(path: Path) -> str:
+    from lightfall.stories.sources import story_identity
+
+    try:
+        return story_identity(path)
+    except Exception:  # noqa: BLE001 - identity is a convenience, never a failure
+        return str(Path(path).resolve())
 
 
 def outcome(result: dict) -> str:

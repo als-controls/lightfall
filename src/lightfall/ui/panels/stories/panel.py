@@ -53,7 +53,10 @@ class StoriesPanel(BasePanel):
 
     def __init__(self, parent: QWidget | None = None, *, user_dir: Path | None = None,
                  extra_folders: list[Path] | None = None, results_root: Path | None = None,
-                 recent: list[str] | None = None) -> None:
+                 recent: list[str] | None = None, shared: list | None = None,
+                 plugins: list | None = None) -> None:
+        self._shared = shared
+        self._plugins = plugins
         self._user_dir = user_dir
         self._extra = extra_folders
         self._results_root = results_root
@@ -121,12 +124,26 @@ class StoriesPanel(BasePanel):
         self._refresh_timer.timeout.connect(self.refresh)
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(lambda _p: self._refresh_timer.start())
+        self._follow_content_sync()
         self.refresh()
         self._update_run_buttons()
 
+    def _follow_content_sync(self) -> None:
+        """Refresh when a scoped-content sync installs or removes something."""
+        try:
+            from lightfall.content.service import ContentSync
+            from lightfall.core.services import ServiceRegistry
+
+            sync = ServiceRegistry.get_instance().get(ContentSync, None)
+            if sync is not None:
+                sync.synced.connect(lambda _r: self._refresh_timer.start())
+        except Exception:  # noqa: BLE001 - no scoped content in this session
+            logger.debug("stories: no content sync to follow")
+
     # --- library ---------------------------------------------------------------------
     def sources(self) -> list[models.StorySource]:
-        return models.sources(self._user_dir, self._extra, self._recent)
+        return models.sources(self._user_dir, self._extra, self._recent,
+                              shared=self._shared, plugins=self._plugins)
 
     def refresh(self) -> None:
         selected = self.current.path if self.current else None
@@ -151,13 +168,17 @@ class StoriesPanel(BasePanel):
                 group = QTreeWidgetItem([tag])
                 group.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 parent.addChild(group)
-            title = row.title + ("  ⚠ same title elsewhere" if row.clash else "")
+            title = row.title + (f"  r{row.revision}" if row.revision is not None else "")
+            title += "  ⚠ same story elsewhere" if row.clash else ""
             if row.error:
                 title += "  (invalid)"
             item = QTreeWidgetItem([title, _MARK.get(row.history.last_outcome, "·"),
                                     row.history.label()])
             item.setData(0, _ROLE_PATH, str(row.path))
-            item.setToolTip(0, row.error or str(row.path))
+            where = {"shared": f"{row.source.name}, revision {row.revision}",
+                     "plugin": f"{row.source.name}: {row.path.name}"}.get(row.source.kind,
+                                                                         str(row.path))
+            item.setToolTip(0, row.error or where)
             group.addChild(item)
             if selected is not None and row.path == selected:
                 pick = item
