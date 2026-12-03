@@ -154,7 +154,99 @@ Each run writes a folder under `~/lightfall/stories/results/`:
 - `trace.jsonl` and `result.json`: the same in machine-readable form;
 - a screenshot of the window at the end.
 
+## Summaries and comparisons
+
+The Stories panel's **Summary** tab aggregates every counted run of the selected story by
+Lightfall `version` and `model`. For each group it shows `passed` as `k/n`, the `90% interval`
+(Wilson score interval), `median cost`, and `median wall` time, followed by each expectation's
+`passed` count (`k/n`) ordered from the most failed to the least failed. Runs with outcome
+`not_applicable` are not counted.
+
+`k/n` is the number of passed runs over counted runs, shown with its 90% Wilson interval.
+Small samples give wide intervals (for example, `1/1` or `2/3` spans most of the range), so
+always read `n` alongside the pass rate.
+
+From the command line:
+
+```bash
+python -m lightfall.stories summary [--results PATH] [--story GLOB] [--since YYYY-MM-DD] [--by story|model|version|agent ...] [--format md|csv|json]
+python -m lightfall.stories compare --model A --model B [--results PATH] [--story GLOB] [--since YYYY-MM-DD]
+```
+
+- `summary` groups runs by `--by` (repeatable: `story`, `model`, `version`, `agent`; default
+  `story` and `model`) and prints a table in Markdown (`md`, default), `csv`, or `json`.
+- `compare` takes two values of one key (`--model`, `--version`, or `--agent`) and compares
+  pass counts per story and per expectation with a two-sided Fisher's exact test. A row is
+  marked `**changed**` when `p < 0.1`.
+- Both commands accept `--results` (results root, default `~/lightfall/stories/results`),
+  `--story` (glob on story id, title, or file name), and `--since` (`YYYY-MM-DD`).
+
+## The friction backlog
+
+At the end of a UI run, the actor lists any controls or panels it had trouble finding or
+operating under `FRICTION`.
+
+The Stories panel's **Friction** tab groups these notes by the control or panel they name,
+most frequent first, with `[run]` links to the run folders. By default it shows notes from
+the selected story; tick **All stories** to include friction from every story under the
+results root.
+
+From the command line:
+
+```bash
+python -m lightfall.stories friction [--results PATH] [--story GLOB] [--since YYYY-MM-DD] [--out PATH] [--digest]
+```
+
+- Writes the grouped backlog to `<results>/friction.md`, or to `--out PATH`.
+- `--digest` runs the `friction-digest` agent over the groups to merge near-duplicates and
+  add one-line summaries; counts and run links still come from the underlying runs.
+
 ## Writing stories
 
 See the developer guide's *Stories* page for the full format: preconditions (`given`),
 structured checks, and the agents a story uses.
+
+### Evals: faults, seeded logbook entries and interruptions
+
+Agent evaluations can inject simulated device faults, seed logbook entries before the run,
+and interrupt the assistant during a turn.
+
+**Faults (`sim.faults`).** Each fault is a one-key mapping (`stall`, `dead`, `noisy`,
+`disconnect`, or `beam_dump`):
+
+```yaml
+sim:
+  faults:
+    - dead: DetectorDiodeCurrent
+    - stall: sample_lift
+    - noisy: DetectorDiodeCurrent
+    - disconnect: sample_rotate_steppertheta
+    - beam_dump: 20
+```
+
+**Seeded logbook entries (`sim.logbook`).** Entries (`title`, `text`, optional `tags`) are
+written into the run's isolated logbook before the story starts, with the tag `seed` added:
+
+```yaml
+sim:
+  logbook:
+    - title: Sample mount note
+      text: Do not move sample_lift above 1500 um on this holder.
+      tags: [shift]
+```
+
+**Interruptions (`operator_interrupts`).** For `--inject` stories, an interrupt fires once,
+`wait_s` seconds after the first trace event matching `after`:
+
+```yaml
+operator_interrupts:
+  - after: "run_start:*"
+    wait_s: 5
+    text: Stop the scan now.
+```
+
+An interrupt cancels the assistant's running turn and sends `text` as the next prompt.
+
+`sim.faults` and `sim.logbook` (like the other `sim:` fields) apply to headless (`sim`) runs
+only. A live run does not apply them and lists them in `report.md` under `Not applied in a
+live run`.
