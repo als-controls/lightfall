@@ -114,6 +114,35 @@ process with a `SimApp`, and the same conversations are waited on with `wait()`.
 - Headless runs set `LIGHTFALL_STORIES_DIR` to the run's work folder, so a story about the
   panel (`stories/ui/stories-panel.story.yaml`) never writes the user's own stories.
 
+## Where stories come from (storage tiers)
+
+`lightfall.stories.sources` has the three tiers:
+
+- **My stories**: `~/lightfall/stories/` (`LIGHTFALL_STORIES_DIR` overrides it, as
+  headless runs do). Its top-level `*.story.yaml` files are the user's publishable stories
+  (`lightfall.content.publish.local_items`); `results/` and subfolders are not.
+- **Shared**: the `story` scoped content type. A bundle is one `<name>.story.yaml`, where
+  `<name>` is the file name without `.story.yaml` and must match the content-name rule.
+  `shared_stories()` reads the installed items for this machine's bind.
+- **Plugins**: the `lightfall_stories` entry-point group. Each entry point loads to a
+  package whose resource folder holds story files, searched recursively:
+
+  ```toml
+  [project.entry-points.lightfall_stories]
+  endstation_7011 = "lightfall_endstation_7011.stories"
+  ```
+
+Each run records `story_id`, so a story's results stay together across shared revisions
+and plugin reinstalls (`story_identity()`):
+
+- `content:<name>` for shared stories;
+- `plugin:<distribution>:<relative path>` for plugin stories;
+- the resolved path otherwise.
+
+The Stories panel's **Publish…** opens `ContentPublishDialog` with
+`LocalItem("story", name, path)`; retract and history are in the Shared Content panel.
+The logbook server accepts `story` from lightfall-logbook 4bd0906 on.
+
 ## Writing a story
 
 ```yaml

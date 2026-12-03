@@ -47,6 +47,9 @@ def _entry_point(type_: str, name: str, folder: Path) -> Path | None:
         return mds[0] if len(mds) == 1 else None
     if type_ == "skill":
         return folder if (folder / "SKILL.md").is_file() else None
+    if type_ == "story":
+        entry = folder / f"{name}.story.yaml"
+        return entry if entry.is_file() else None
     return None
 
 

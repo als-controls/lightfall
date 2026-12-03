@@ -53,7 +53,8 @@ from lightfall.ui.panels.base import BasePanel, PanelMetadata
 from lightfall.utils.logging import logger
 
 _COLUMNS = ("Type", "Name", "Source", "Revision", "Shadows / note")
-_TYPES = (("plan", "Plans"), ("plugin", "Plugins"), ("agent", "Agents"), ("skill", "Skills"))
+_TYPES = (("plan", "Plans"), ("plugin", "Plugins"), ("agent", "Agents"), ("skill", "Skills"),
+          ("story", "Stories"))
 _COPYABLE_UNSHARED = {"agent", "skill"}  # core/package agents and skills have files to copy
 
 ScopeState = tuple[Sequence[str], Mapping[str, str | None], ContentPolicy]

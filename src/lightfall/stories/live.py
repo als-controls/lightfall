@@ -115,7 +115,7 @@ class LiveStoryRun(QObject):
         from lightfall.stories.host import catalog_of
         from lightfall.stories.model import story_hash
         from lightfall.stories.provenance import Provenance
-        from lightfall.stories.runner import lightfall_version
+        from lightfall.stories.runner import _story_id, lightfall_version
         from lightfall.stories.trace import StatePoller, Trace, attach_engine
 
         self._set_stage("prepare")
@@ -125,6 +125,7 @@ class LiveStoryRun(QObject):
         s = self.story
         self._run = {"story": s.title, "file": str(self.story_path),
                      "hash": story_hash(self.story_path), "seed": None, "live": True,
+                     "story_id": _story_id(self.story_path),
                      "host": self.host.label, "role": "session",
                      "started": datetime.now().isoformat(), "inject": self.inject,
                      "lightfall": lightfall_version(), "ignored_sim": _ignored_sim(s)}

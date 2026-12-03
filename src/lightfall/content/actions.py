@@ -91,8 +91,16 @@ def publish(client: Any, item: LocalItem, bundle: Bundle, scope: str, *, message
     committed since doesn't relabel the old bytes. Network: worker thread only.
     """
     manifest = make_manifest(item, bundle, message=message, author=author, agent=agent)
-    record = client.publish_content(scope, item.type, item.name, manifest, bundle.path,
-                                    agent=agent)
+    try:
+        record = client.publish_content(scope, item.type, item.name, manifest, bundle.path,
+                                        agent=agent)
+    except Exception as e:
+        if "unknown content type" in str(e):
+            from lightfall.scopes.client import ScopesError
+
+            raise ScopesError(f"This logbook server doesn't accept {item.type} content yet; "
+                              "it needs updating.", getattr(e, "status", None)) from e
+        raise
     refresh_sync()
     return record
 
@@ -276,8 +284,26 @@ def _skill_rows(rev: _Revisions) -> list[ContentRow]:
     return rows
 
 
+def _story_rows(rev: _Revisions) -> list[ContentRow]:
+    """My stories and the installed shared stories (stories don't override each other;
+    the same name in two places is marked as a shadow of the more specific one)."""
+    from lightfall.stories.sources import local_story_files, shared_stories, story_name
+
+    found: list[tuple[str, str, Path]] = [(s.name, s.scope, s.path) for s in shared_stories()]
+    found += [(story_name(p), "local", p) for p in local_story_files()]
+    by_name: dict[str, list[str]] = {}
+    for name, source, _ in found:
+        by_name.setdefault(name, []).append(source)
+    rows = []
+    for name, source, path in found:
+        others = tuple(s for s in by_name[name] if s != source)
+        rows.append(ContentRow("story", name, source, rev("story", name, source, path), path,
+                               others, None))
+    return rows
+
+
 def content_rows(*, store: ContentStore | None = None) -> list[ContentRow]:
-    """Every plan, plugin, agent and skill the running loaders hold, with its source.
+    """Every plan, plugin, agent, skill and story the running loaders hold, with its source.
 
     Reads only services that already exist (nothing is created to be listed). A type
     whose loader fails to answer is logged and left out. Worker-thread safe as far as
@@ -293,7 +319,8 @@ def content_rows(*, store: ContentStore | None = None) -> list[ContentRow]:
     for type_, build in (("plan", lambda: _plan_rows(rev, clashes)),
                          ("plugin", lambda: _plugin_rows(rev, clashes)),
                          ("agent", lambda: _agent_rows(rev)),
-                         ("skill", lambda: _skill_rows(rev))):
+                         ("skill", lambda: _skill_rows(rev)),
+                         ("story", lambda: _story_rows(rev))):
         try:
             rows.extend(build())
         except Exception as e:

@@ -38,7 +38,8 @@ def test_sources_order_user_first_then_folders_then_recent(tree, tmp_path):
     user, extra = tree
     lone = tmp_path / "lone.story.yaml"
     lone.write_text(GOOD, encoding="utf-8")
-    srcs = models.sources(user, [extra], [str(lone), str(extra / "sub" / "b.story.yaml")])
+    srcs = models.sources(user, [extra], [str(lone), str(extra / "sub" / "b.story.yaml")],
+                          shared=[], plugins=[])
     assert [(s.kind, s.path) for s in srcs] == [("user", user), ("folder", extra),
                                                 ("recent", lone)]
     assert srcs[0].writable
@@ -46,7 +47,8 @@ def test_sources_order_user_first_then_folders_then_recent(tree, tmp_path):
 
 def test_scan_lists_invalid_files_with_their_error(tree, tmp_path):
     user, extra = tree
-    rows = models.scan(models.sources(user, [extra], []), root=tmp_path / "results")
+    rows = models.scan(models.sources(user, [extra], [], shared=[], plugins=[]),
+                       root=tmp_path / "results")
     by_title = {r.title: r for r in rows}
     assert set(by_title) == {"Move it", "Other", "bad"}
     assert "repeat" in by_title["bad"].error
@@ -56,7 +58,7 @@ def test_scan_lists_invalid_files_with_their_error(tree, tmp_path):
 def test_title_clash_is_flagged(tree):
     user, extra = tree
     (extra / "dup.story.yaml").write_text(GOOD, encoding="utf-8")
-    rows = models.scan(models.sources(user, [extra], []))
+    rows = models.scan(models.sources(user, [extra], [], shared=[], plugins=[]))
     assert {r.path.name for r in rows if r.clash} == {"a.story.yaml", "dup.story.yaml"}
 
 
@@ -125,3 +127,55 @@ def test_save_text_is_atomic_and_free_path_avoids_clobbering(tmp_path):
 def test_template_is_a_valid_story():
     story, err = models.parse_text(models.TEMPLATE)
     assert err is None and story.title == "New story"
+
+
+def test_shared_and_plugin_sources_are_read_only_and_ordered(tree, tmp_path):
+    from lightfall.stories.sources import PluginStories, SharedStory
+
+    user, extra = tree
+    store = tmp_path / "content"
+    fac = store / "facility" / "story" / "fac@1" / "fac.story.yaml"
+    br = store / "branch-7.0.1.1" / "story" / "check@3" / "check.story.yaml"
+    for p, title in ((fac, "Facility one"), (br, "Move it")):
+        p.parent.mkdir(parents=True)
+        p.write_text(GOOD.replace("Move it", title), encoding="utf-8")
+    plug = tmp_path / "plug"
+    (plug / "ui").mkdir(parents=True)
+    (plug / "ui" / "p.story.yaml").write_text(GOOD.replace("Move it", "Plugin one"),
+                                              encoding="utf-8")
+    shared = [SharedStory("fac", "facility", 1, fac),
+              SharedStory("check", "branch:7.0.1.1", 3, br)]
+    plugins = [PluginStories("endstation 7011", "lightfall-endstation-7011", plug)]
+    srcs = models.sources(user, [extra], [], shared=shared, plugins=plugins)
+    assert [(s.kind, s.name, s.writable) for s in srcs] == [
+        ("user", "My stories", True), ("shared", "Shared: branch 7.0.1.1", False),
+        ("shared", "Shared: facility", False), ("plugin", "endstation 7011 (plugin)", False),
+        ("folder", "shared", True)]
+    rows = models.scan(srcs, root=tmp_path / "results")
+    by_title = {r.title: r for r in rows}
+    assert by_title["Move it"].clash  # mine and the branch copy share a title
+    shared_row = next(r for r in rows if r.source.kind == "shared" and r.title == "Move it")
+    assert shared_row.revision == 3 and not shared_row.writable
+
+
+def test_history_follows_a_shared_story_across_revisions(tmp_path, monkeypatch):
+    from lightfall.content import store
+    from lightfall.stories import sources
+
+    monkeypatch.setattr(store, "default_content_dir", lambda: tmp_path / "content")
+    monkeypatch.setattr(sources, "_PLUGINS", [])
+    r1 = tmp_path / "content" / "b" / "story" / "check@1" / "check.story.yaml"
+    r2 = tmp_path / "content" / "b" / "story" / "check@2" / "check.story.yaml"
+    for p in (r1, r2):
+        p.parent.mkdir(parents=True)
+        p.write_text(GOOD, encoding="utf-8")
+    root = tmp_path / "results"
+    d = root / "old"
+    d.mkdir(parents=True)
+    (d / "result.json").write_text(json.dumps({
+        "passed": 1, "total": 1, "outcomes": {"passed": 1},
+        "runs": [{"file": str(r1), "story_id": "content:check", "hash": "h1",
+                  "started": "2026-12-01"}]}), encoding="utf-8")
+    models._HISTORY_CACHE.clear()
+    hist = models.history(r2, story_hash(r2), root)
+    assert (hist.passed, hist.total, hist.stale) == (1, 1, True)

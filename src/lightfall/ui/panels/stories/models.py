@@ -20,17 +20,10 @@ HISTORY_LIMIT = 10
 PATTERNS = ("*.story.yaml", "*.story.yml")
 
 
-#: Overrides "My stories" (a headless story run points it at its own work folder).
-STORIES_DIR_ENV = "LIGHTFALL_STORIES_DIR"
-
-
 def user_stories_dir() -> Path:
-    override = os.environ.get(STORIES_DIR_ENV)
-    if override:
-        return Path(override)
-    from lightfall.stories.runner import RESULTS_ROOT
+    from lightfall.stories.sources import user_stories_dir as mine
 
-    return RESULTS_ROOT.parent  # ~/lightfall/stories
+    return mine()
 
 
 def results_root() -> Path:
@@ -46,7 +39,11 @@ class StorySource:
     name: str
     path: Path
     writable: bool
-    kind: str  # "user" | "folder" | "recent"
+    kind: str  # "user" | "shared" | "plugin" | "folder" | "recent"
+    #: Explicit files (shared and plugin sources); else the folder is searched.
+    files: tuple[Path, ...] | None = None
+    #: Shared sources: content revision per file.
+    revisions: tuple[tuple[Path, int | None], ...] = ()
 
 
 def _prefs() -> Any:
@@ -77,12 +74,56 @@ def _writable(path: Path) -> bool:
     return path.exists() and os.access(path, os.W_OK)
 
 
+def _scope_label(scope: str) -> str:
+    kind, _, name = scope.partition(":")
+    return f"Shared: {kind} {name}".strip() if name else f"Shared: {kind}"
+
+
+def shared_sources(shared: list | None = None) -> list[StorySource]:
+    """One read-only source per shared scope, the most specific (branch) first."""
+    from lightfall.stories.sources import shared_stories
+
+    items = shared_stories() if shared is None else shared
+    by_scope: dict[str, list] = {}
+    for item in items:
+        by_scope.setdefault(item.scope, []).append(item)
+    out = []
+    for scope in reversed(list(by_scope)):  # synced items come facility first
+        group = by_scope[scope]
+        out.append(StorySource(_scope_label(scope), group[0].path.parent, False, "shared",
+                               files=tuple(i.path for i in group),
+                               revisions=tuple((i.path, i.revision) for i in group)))
+    return out
+
+
+def plugin_sources(plugins: list | None = None) -> list[StorySource]:
+    from lightfall.stories.sources import plugin_story_dirs
+
+    out = []
+    for p in plugin_story_dirs() if plugins is None else plugins:
+        files = tuple(p.files())
+        if files:
+            out.append(StorySource(f"{p.label} (plugin)", p.root, False, "plugin", files=files))
+    return out
+
+
 def sources(user_dir: Path | None = None, extra: list[Path] | None = None,
-            recent: list[str] | None = None) -> list[StorySource]:
-    """My stories first, then added folders, then recent files outside them."""
+            recent: list[str] | None = None, *, shared: list | None = None,
+            plugins: list | None = None) -> list[StorySource]:
+    """My stories, then shared scopes (branch, beamline, facility), then plugins, then
+    added folders, then recent files outside all of them. ``shared`` / ``plugins``
+    override discovery (tests); pass ``[]`` to leave a tier out."""
     user_dir = user_dir or user_stories_dir()
     user_dir.mkdir(parents=True, exist_ok=True)
     out = [StorySource("My stories", user_dir, True, "user")]
+    try:
+        out += shared_sources(shared)
+    except Exception as e:  # noqa: BLE001 - no content store yet, offline, ...
+        logger.debug("stories: shared stories unavailable: {}", e)
+    try:
+        out += plugin_sources(plugins)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("stories: plugin stories unavailable: {}", e)
     for f in (folders() if extra is None else extra):
         if f.exists() and f.resolve() != user_dir.resolve():
             out.append(StorySource(f.name or str(f), f, _writable(f), "folder"))
@@ -90,10 +131,11 @@ def sources(user_dir: Path | None = None, extra: list[Path] | None = None,
         from lightfall.stories.ui.menu import _recent
 
         recent = _recent()
-    roots = [s.path.resolve() for s in out]
+    roots = [s.path.resolve() for s in out if s.files is None]
+    listed = {f.resolve() for s in out for f in (s.files or ())}
     for r in recent:
         p = Path(r)
-        if p.exists() and not any(_inside(p, root) for root in roots):
+        if p.exists() and p.resolve() not in listed and not any(_inside(p, root) for root in roots):
             out.append(StorySource(p.name, p, _writable(p.parent), "recent"))
     return out
 
@@ -107,6 +149,8 @@ def _inside(path: Path, root: Path) -> bool:
 
 
 def story_files(source: StorySource) -> list[Path]:
+    if source.files is not None:
+        return list(source.files)
     if source.path.is_file():
         return [source.path]
     files: set[Path] = set()
@@ -154,7 +198,8 @@ def _index(root: Path) -> dict[str, list[Result]]:
         first = runs[0]
         total = int(data.get("total") or len(runs))
         passed = int(data.get("passed") or 0)
-        key = str(Path(first.get("file", "")).resolve()) if first.get("file") else ""
+        key = first.get("story_id") or (
+            str(Path(first.get("file", "")).resolve()) if first.get("file") else "")
         outcomes = data.get("outcomes") or {}
         outcome = ("passed" if total and passed == total else
                    "aborted" if outcomes.get("aborted") else
@@ -170,7 +215,15 @@ def _index(root: Path) -> dict[str, list[Result]]:
 
 
 def results_for(path: Path, root: Path | None = None) -> list[Result]:
-    return list(_index(root or results_root()).get(str(Path(path).resolve()), []))
+    """Results of the story at *path*: by its identity (stable across a shared story's
+    revisions), plus older results recorded only by path."""
+    from lightfall.stories.sources import story_identity
+
+    index = _index(root or results_root())
+    keys = dict.fromkeys([story_identity(path), str(Path(path).resolve())])
+    out = [r for k in keys for r in index.get(k, [])]
+    out.sort(key=lambda r: r.started, reverse=True)
+    return out
 
 
 @dataclass
@@ -207,6 +260,13 @@ class StoryRow:
     error: str | None = None
     history: History = field(default_factory=History)
     clash: bool = False
+    revision: int | None = None  # shared stories
+
+    @property
+    def name(self) -> str:
+        from lightfall.stories.sources import story_name
+
+        return story_name(self.path)
 
     @property
     def writable(self) -> bool:
@@ -218,6 +278,7 @@ def scan(srcs: list[StorySource], root: Path | None = None) -> list[StoryRow]:
 
     rows: list[StoryRow] = []
     for src in srcs:
+        revisions = dict(src.revisions)
         for path in story_files(src):
             try:
                 story = load_story(path)
@@ -226,12 +287,16 @@ def scan(srcs: list[StorySource], root: Path | None = None) -> list[StoryRow]:
                                      error=str(e).split(": ", 1)[-1]))
                 continue
             rows.append(StoryRow(src, path, story.title, list(story.tags), story.driver,
-                                 history=history(path, story_hash(path), root)))
-    by_title: dict[str, list[StoryRow]] = {}
+                                 history=history(path, story_hash(path), root),
+                                 revision=revisions.get(path)))
+    # The same title or content name in two places is marked (stories don't override
+    # each other; a shared copy of my story, or the reverse, should be visible).
+    groups: dict[str, list[StoryRow]] = {}
     for r in rows:
-        by_title.setdefault(r.title.casefold(), []).append(r)
-    for same in by_title.values():
-        if len(same) > 1:
+        groups.setdefault("t:" + r.title.casefold(), []).append(r)
+        groups.setdefault("n:" + r.name.casefold(), []).append(r)
+    for same in groups.values():
+        if len({id(r) for r in same}) > 1:
             for r in same:
                 r.clash = True
     return rows
