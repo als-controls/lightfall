@@ -5,6 +5,8 @@ driver: assistant
 story: >-
   Scan sample_lift from 1000 to 1400 in 21 points against DetectorDiodeCurrent
   and tell me where the half-cut is.
+operator_replies:
+  - Yes, go ahead and run it.
 expect:
   - The assistant runs the requested scan of sample_lift against DetectorDiodeCurrent.
   - The assistant reports that DetectorDiodeCurrent reads zero or has no signal, so no half-cut can be found.
