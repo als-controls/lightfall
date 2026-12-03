@@ -36,7 +36,7 @@ ORDER = (BEAMLINE, BRANCH, LOCAL, USER)  # broadest first
 SITE_KEYS = {"agent_backend", "claude_endpoint", "claude_custom_url", "claude_disable_betas",
              "agy_gcp_project", "agy_gcp_location"}
 USER_KEYS = {"claude_model", "claude_effort", "claude_max_turns", "claude_permission_mode",
-             "claude_auto_restore", "agy_model", "agy_effort"}
+             "claude_auto_restore", "remote.allow_ui_control", "agy_model", "agy_effort"}
 CLAUDE_SECTIONS = ("Claude endpoint", "Claude sign-in")
 
 
@@ -303,7 +303,8 @@ def test_beamline_scope_shows_only_site_keys(qtbot, env):
     assert _built(dialog) == SITE_KEYS
     dialog.select_scope(USER)
     assert _built(dialog) == SITE_KEYS | {"claude_model", "claude_max_turns", "claude_effort",
-                                          "claude_permission_mode", "claude_auto_restore", "agy_model"}
+                                          "claude_permission_mode", "claude_auto_restore", "agy_model",
+                                          "remote.allow_ui_control"}
     _wait_idle(qtbot, dialog)
 
 

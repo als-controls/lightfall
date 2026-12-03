@@ -69,6 +69,7 @@ GLOBAL_ONLY_PREFS = {
     "claude_permission_mode",
     "claude_effort",
     "claude_auto_restore",
+    "remote.allow_ui_control",
     "claude_last_session_id",
     "agy_last_session_id",
     # Plugin settings (item-merged enablement maps)
