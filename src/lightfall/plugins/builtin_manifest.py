@@ -283,6 +283,11 @@ builtin_manifest = PluginManifest(
         ),
         PluginEntry(
             type_name="tool",
+            name="logbook_tools",
+            import_path="lightfall.plugins.agents.logbook_tools:LogbookToolsAgent",
+        ),
+        PluginEntry(
+            type_name="tool",
             name="engine_tools",
             import_path="lightfall.plugins.agents.engine_tools:EngineToolsAgent",
         ),

@@ -1,8 +1,8 @@
-"""Verify the builtin manifest exposes 13 agent entries (no skill/mcp_tool entries)."""
+"""Verify the builtin manifest exposes 14 agent entries (no skill/mcp_tool entries)."""
 from __future__ import annotations
 
 
-def test_manifest_has_13_agent_entries_and_no_skill_or_mcp_tool_entries():
+def test_manifest_has_14_agent_entries_and_no_skill_or_mcp_tool_entries():
     from lightfall.plugins.builtin_manifest import builtin_manifest
 
     type_counts: dict[str, int] = {}
@@ -10,7 +10,7 @@ def test_manifest_has_13_agent_entries_and_no_skill_or_mcp_tool_entries():
         type_counts.setdefault(entry.type_name, 0)
         type_counts[entry.type_name] += 1
 
-    assert type_counts.get("tool") == 13
+    assert type_counts.get("tool") == 14
     assert type_counts.get("skill", 0) == 0
     assert type_counts.get("mcp_tool", 0) == 0
 
@@ -22,7 +22,7 @@ def test_manifest_lists_expected_agent_names():
     assert agent_names == {
         "alignment", "plan_design", "scan_planning", "panel_design", "panel_builder",
         "device_tools", "plan_tools", "engine_tools", "ipython_tools",
-        "lightfall_core_tools", "autonomous_experiment", "current_esaf", "checkpoint_tools",
+        "lightfall_core_tools", "autonomous_experiment", "current_esaf", "checkpoint_tools", "logbook_tools",
     }
     # skill_docs is GONE
     assert "skill_docs" not in agent_names
