@@ -658,6 +658,7 @@ _SPECS: tuple[tuple[str, type, frozenset[str], str], ...] = (
     ("claude_max_turns", int, _USER_SCOPES, "Max turns"),
     ("claude_permission_mode", str, _USER_SCOPES, "Permission mode"),
     ("claude_auto_restore", bool, _USER_SCOPES, "Restore last session on launch"),
+    ("remote.allow_ui_control", bool, _USER_SCOPES, "Let external agents operate the window"),
     ("agy_model", str, _USER_SCOPES, "agy model"),
     ("agy_effort", str, _USER_SCOPES, "agy effort"),
 )
@@ -776,6 +777,14 @@ class ClaudeSettingsPlugin(SettingsPlugin):
                 SettingField(
                     "claude_auto_restore", Toggle(), label="Restore last session on launch",
                     description="Resume the most recent conversation when the panel opens.",
+                ),
+                SettingField(
+                    "remote.allow_ui_control", Toggle(),
+                    label="Let external agents operate the window",
+                    description="Off by default. When On, a trusted external agent (such as "
+                                "Claude Code through lightfall-mcp-bridge) can read and operate "
+                                "this window with ui.snapshot, ui.act, ui.wait and ui.screenshot. "
+                                "A banner with Abort shows while it acts.",
                 ),
             ]),
         ]

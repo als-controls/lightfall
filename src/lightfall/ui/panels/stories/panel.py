@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from lightfall.ui.panels.base import BasePanel, PanelMetadata
 from lightfall.ui.panels.stories import models
 from lightfall.ui.panels.stories.editor import StoryEditor
+from lightfall.ui.panels.stories.insights_view import FrictionView, SummaryView
 from lightfall.ui.panels.stories.results_view import ResultsView
 from lightfall.ui.panels.stories.run_view import RunView
 from lightfall.ui.surface.tree import HIDDEN_PROPERTY
@@ -113,6 +114,10 @@ class StoriesPanel(BasePanel):
         self.tabs.addTab(self.editor, "Story")
         self.tabs.addTab(self.run_view, "Run")
         self.tabs.addTab(self.results_view, "Results")
+        self.summary_view = SummaryView()
+        self.friction_view = FrictionView()
+        self.tabs.addTab(self.summary_view, "Summary")
+        self.tabs.addTab(self.friction_view, "Friction")
         rv.addWidget(self.tabs)
         self.info = QLabel()
         self.info.setWordWrap(True)
@@ -265,6 +270,9 @@ class StoriesPanel(BasePanel):
     def _show_results(self, row: models.StoryRow | None, select_dir: Path | None = None) -> None:
         if row is None:
             return
+        root = self._results_root or models.results_root()
+        self.summary_view.show_story(row.path, root)
+        self.friction_view.show_story(row.path, root)
         self.results_view.set_results(models.results_for(row.path, self._results_root),
                                       select_dir)
         latest = self.results_view.results[0] if self.results_view.results else None

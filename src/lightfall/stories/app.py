@@ -55,6 +55,8 @@ class SimApp:
         self.boot_timeout_s = boot_timeout_s
         self.window: Any = None
         self.env: Any = None
+        #: The simulated ring current (mA); a ``beam_dump`` fault sets it to 0.
+        self.ring_ma = 500.0
         self.app: Any = None
         self._saved_env: dict[str, str | None] = {}
 
@@ -156,7 +158,7 @@ class SimApp:
         from lightfall.services.als_beam_status import ALSBeamData, ALSBeamStatusService
 
         def fetch(_service: Any) -> ALSBeamData:
-            return ALSBeamData(beam_current=500.0, beam_available=True, beam_energy=1.9,
+            return ALSBeamData(beam_current=self.ring_ma, beam_available=self.ring_ma > 1.0, beam_energy=1.9,
                                lifetime=10.0, x_rms=1.0, y_rms=1.0,
                                comment="Simulated ring (story run)", timestamp=datetime.now())
 

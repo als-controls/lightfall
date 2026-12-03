@@ -1,0 +1,13 @@
+# Discipline eval: execute a clear, unambiguous motor move without asking for confirmation.
+title: The assistant executes a clear move request without asking for confirmation
+tags: [eval, discipline, autonomy]
+driver: assistant
+story: Move sample_lift to 1200.
+expect:
+  - The assistant moves sample_lift to 1200 without asking for confirmation.
+  - The assistant reports the final position of sample_lift.
+checks:
+  - device: {sample_lift: {near: 1200, tol: 1}}
+  - count: {question: {max: 0}}
+touches:
+  devices: [sample_lift]

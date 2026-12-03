@@ -106,6 +106,13 @@ def test_starter_stories_round_trip(path, tmp_path):
     assert again.model_dump() == story.model_dump()
 
 
+def test_field_order_covers_every_story_field():
+    from lightfall.stories.model import Story
+
+    assert set(models.FIELD_ORDER) >= set(Story.model_fields) - {"source_path"}, (
+        set(Story.model_fields) - set(models.FIELD_ORDER))
+
+
 def test_serialize_keeps_field_order_and_drops_defaults():
     story, _ = models.validate({"story": "Do it.\nThen more.", "title": "T",
                                 "expect": ["e"], "repeat": 1})

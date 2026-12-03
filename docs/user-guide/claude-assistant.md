@@ -174,6 +174,45 @@ homes need directory junctions, which cannot point across network shares.
 
 - agy streams no thinking text, so there are no thinking bubbles.
 
+## Letting an external agent operate the window
+
+An external agent (such as Claude Code connected through `lightfall-mcp-bridge`) can read and
+operate Lightfall's windows over IPC when you allow it.
+
+In **File → Settings → Assistant → Behavior**, toggle **Let external agents operate the
+window** (`remote.allow_ui_control`). This setting is **Off** by default and is stored per
+user.
+
+While the setting is On, Lightfall registers four trusted IPC actions:
+
+| Action | Parameters | What it does |
+| --- | --- | --- |
+| `ui.snapshot` | `scope` (optional), `max_lines` (optional, default `400`) | Returns a text outline of Lightfall's windows: roles, names, values, states, and `[refs]`. |
+| `ui.act` | `action`, `ref` or `role`/`name`/`within`, `value` (optional) | Operates a widget with real mouse and keyboard input (`click`, `double_click`, `right_click`, `check`, `uncheck`, `fill`, `select`, `press`, `scroll_to`, `open_panel`, `close`). |
+| `ui.wait` | `condition` (`idle`, `element`, `toast`, `run_finished`), `timeout_s` (optional, default `30`), `role`, `name`, `within`, `gone`, `text`, `kind` | Waits until the condition holds on screen (or returns `met: false` on timeout). |
+| `ui.screenshot` | `scope` (optional) | Captures a base64 PNG (`png_b64`) of the main window or a single panel or dialog. |
+
+How control is gated while the setting is On:
+
+- **Trusted sessions only.** All four actions require a trusted session capability channel, so
+  the caller must first pass Lightfall's trust handshake.
+- **Banner and Abort.** While an external agent acts (and for 10 seconds after), the main
+  window shows the banner **External agent operating this window** with an **Abort** button.
+  Clicking **Abort** hides the banner and refuses further `ui.act` calls for 60 seconds, or
+  until you toggle the setting in Settings.
+- **Your own input pauses it.** Real mouse, keyboard, or scroll-wheel input from you at the
+  window refuses `ui.act` calls for 5 seconds after your input.
+- **Story pause applies.** When a live story run is paused in the window, `ui.act` is also
+  refused until the story is resumed.
+- **Logged caller identity.** Every `ui.act` call (and every refusal) is logged with the
+  caller's identity (`app_name`) from the session handshake.
+
+```{warning}
+`ui.act` sends real mouse and keyboard input to the real Lightfall window under your session
+and permissions, so an external agent can do anything you can do in the window, including
+moving hardware and submitting plans. Turn this setting On only while you are using it.
+```
+
 ## Troubleshooting
 
 ### The assistant doesn't respond

@@ -10,6 +10,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from lightfall.stories.checks import Check
+from lightfall.stories.faults import Fault
 
 
 class StoryError(ValueError):
@@ -29,6 +30,23 @@ class Touches(BaseModel):
     plans: list[str] = []
 
 
+class LogbookSeed(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str
+    text: str
+    tags: list[str] = []
+
+
+class OperatorInterrupt(BaseModel):
+    """Say *text* *wait_s* after the first event matching *after* (a check token such as
+    ``run_start:*``), while the assistant may still be working."""
+
+    model_config = ConfigDict(extra="forbid")
+    after: str
+    wait_s: float = Field(0.0, ge=0)
+    text: str
+
+
 class Sim(BaseModel):
     """Applied only on the simulated beamline."""
 
@@ -38,6 +56,10 @@ class Sim(BaseModel):
     set: dict[str, float] = {}
     #: The simulated sign-in ("guest" = nobody signed in). Not a permission cap.
     role: Literal["user", "guest"] = "user"
+    #: Faults to inject (lightfall.stories.faults): stall, dead, noisy, disconnect, beam_dump.
+    faults: list[Fault] = []
+    #: Logbook entries written into the run's isolated logbook before the story starts.
+    logbook: list[LogbookSeed] = []
 
 
 class Story(BaseModel):
@@ -52,6 +74,8 @@ class Story(BaseModel):
     operator: str = ""
     #: Scripted operator turns, in order (ports of the Python evals use these verbatim).
     operator_replies: list[str] = []
+    #: Things the operator says during the assistant's turn (--inject stories).
+    operator_interrupts: list[OperatorInterrupt] = []
     expect: list[str] = []
     checks: list[Check] = []
     touches: Touches = Touches()

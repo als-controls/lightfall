@@ -398,6 +398,12 @@ class LFApplication(QObject):
         self._services.register_instance(RemoteControlService, remote, replace=True)
         remote.start()
         logger.debug("RemoteControlService wired")
+        # The UI surface for external agents: off unless remote.allow_ui_control is On.
+        from lightfall.ui.surface.remote import RemoteSurface
+
+        surface = RemoteSurface(ipc)
+        self._services.register_instance(RemoteSurface, surface, replace=True)
+        surface.start()
 
     def _wire_logbook_ipc(self) -> None:
         """Register IPC commands for logbook entry creation.

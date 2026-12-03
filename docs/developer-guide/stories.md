@@ -215,3 +215,110 @@ per-session choice  >  the agent's spec  >  Settings -> Assistant
 
 A spec sets these in its frontmatter: `backend`, `model`, `effort`, `max_turns`. The report
 records which layer each value came from.
+
+## Results, summaries and friction
+
+`lightfall.stories.results` and `lightfall.stories.friction` are pure Python (no Qt) and back
+both the Stories panel's **Summary** and **Friction** tabs
+(`lightfall.ui.panels.stories.insights_view`) and `python -m lightfall.stories
+summary|compare|friction`.
+
+- **`RunRecord` (`results.py`).** One record per run: `story_id`, `title`, `version`, `model`,
+  `agent`, `outcome` (`passed`, `failed`, `aborted`, `error`, `not_applicable`), `verdicts`,
+  `checks`, `friction`, `cost`, `wall_s`, `started`, `live`, `dir`, `file`, `hash`. For
+  `--inject` runs the primary agent (`model`, `agent`) is `assistant`; otherwise `actor`.
+- **`RunRecord.story_key`.** Keeps `content:<name>` and `plugin:<distribution>:<relative path>`
+  ids unchanged, and maps a file path through `story_name(Path(story_id))` so a story's runs
+  stay grouped across checkouts.
+- **`load_results(root)` and `select(...)`.** `load_results` reads every
+  `<invocation>/run-NN/result.json` under `root` (falling back to the invocation's combined
+  `result.json` `runs` list when per-run files are missing), sorted oldest first by `started`
+  and cached on `root.stat().st_mtime`. `select(records, story=..., since=...)` filters by
+  `fnmatch` on `story_id`, `title` or file name, and by `started >= since`.
+- **`wilson(k, n, z=Z90)` and `fisher_exact(a, b, c, d)`.** `wilson` computes the 90% Wilson
+  score interval (`Z90 = 1.6448536269514722`) on `0..1`, clamped to `0.0` at `k == 0` and
+  `1.0` at `k == n`. `fisher_exact` computes the two-sided Fisher's exact `p` value for the
+  2×2 table `[[a, b], [c, d]]`.
+- **`summarize(records, by=("story", "model"))`.** Groups counted runs
+  (`outcome != "not_applicable"`) by any tuple of `("story", "model", "version", "agent")` and
+  returns `Row` records (`group`, `passed`, `total`, `low`, `high`, `median_cost`,
+  `median_wall`, `title`). `expectation_rates(records)` returns `(expectation, passed, judged)`
+  over all verdicts, worst pass rate first.
+- **`compare(records, key, a, b)`.** For every story that has counted runs under both `a` and
+  `b` of `key` (`model`, `version` or `agent`), builds `Change` rows for the whole story
+  (`expectation=None`) and for each shared expectation using `fisher_exact`. `Change.flagged`
+  is `True` when `p < 0.1`; rows are sorted with flagged changes first, then by `p` and
+  `-abs(delta)`.
+- **`friction.py` (`key_of`, `group`, `merge`).** `collect(records)` extracts non-empty notes
+  from `RunRecord.friction` as `Line` items. `key_of(text)` assigns a deterministic group key
+  (lowercased, noise words stripped), in order:
+  1. a leading bold label from the actor (`**Label:**`);
+  2. a named control matching `<Name> tab|button|panel|dialog|field|list|tree` (quoted or
+     capitalized), preferring specific controls over `panel`;
+  3. a quoted name of up to five words that is not a surface action or tool name (`click`,
+     `ui_act`, ...);
+  4. a `<name> panel` phrase;
+  5. `"other"`.
+  `group(lines)` sorts groups most frequent first with `"other"` last.
+- **`digest.py` and `friction-digest`.** `python -m lightfall.stories friction --digest` calls
+  `digest_groups(groups)`, which runs one headless session of the built-in `friction-digest`
+  spec (`lightfall/agents/builtin/friction-digest.md`: `model: sonnet`, `max_turns: 2`, no
+  tools or skills, `openable: false`). `parse_digest(text, keys)` parses
+  `{"groups": [{"key": "<new key>", "from": ["<given key>", ...], "summary": "<one line>"}]}`,
+  drops invented source keys, and leaves unmentioned keys alone; `friction.merge` regroups the
+  original `Line` items so counts and run links always come from the data. On any failure,
+  `digest_groups` returns the deterministic grouping unchanged.
+
+## Faults, logbook seeds and operator interrupts
+
+### Faults (`sim.faults`)
+
+`lightfall.stories.faults` defines `Fault` (`kind` in `("stall", "dead", "noisy",
+"disconnect", "beam_dump")`, `target`) for `Sim.faults` (`lightfall.stories.model`). Each
+fault wraps one device instance in `sim.env.devices` (or schedules a ring drop on `SimApp`)
+and adds a `fault` event to the trace when it takes effect; device classes and real hardware
+code are untouched:
+
+| Fault | What it does to the sim device |
+|---|---|
+| `stall: <motor>` | Replaces `dev.set` with a function returning an ophyd `DeviceStatus(dev, timeout=30.0)` (`STALL_TIMEOUT_S`) that never completes, so moves time out. |
+| `dead: <detector>` | Wraps `dev._func` to return `0.0`. |
+| `noisy: <detector>` | Wraps `dev._func` to add ten times the usual Gaussian noise (`10 * (0.004 * abs(v) + 0.5)`), clamped to `>= 0.0`. |
+| `disconnect: <device>` | Replaces `set`, `read`, `trigger`, `get` (where present) and `_func` with a function that raises `DisconnectedError("<name> is disconnected (story fault)")`. |
+| `beam_dump: <seconds>` | Schedules a `QTimer.singleShot` for `<seconds>` after the story starts that sets `sim.ring_ma = 0.0` (so `ALSBeamStatusService` reports `0.0` mA and `beam_available=False`) and sets `_func` on diode devices (`"diode"` in the device name) to near-zero noise. |
+
+### Where the runner applies faults and seeds the logbook
+
+In `lightfall.stories.runner.run_once`, after `SimApp` boots and `_apply_sim_set(sim,
+story.sim.set)` sets starting positions:
+
+1. `_seed_logbook(story.sim.logbook)` initializes `LogbookClient` (already pointed at the
+   run's isolated `workdir / "logbook.db"` by `SimApp._isolate_logbook`) and writes each
+   `LogbookSeed` (`title`, `text`, `tags`) with `"seed"` appended to its tags.
+2. `attach_engine(trace)` connects the trace to the RunEngine.
+3. `apply_faults(sim, story.sim.faults, trace)` applies `story.sim.faults` before
+   `StatePoller` and the actor or injected assistant start.
+
+In a live run (`LiveStoryRun`), `_ignored_sim(story)` records `sim.faults` and `sim.logbook`
+(along with `sim.seed`, `sim.set`, and `sim.role`) in `ignored_sim`, and `write_report` lists
+them in `report.md` under `Not applied in a live run`.
+
+### Operator interrupts (`operator_interrupts`)
+
+`Story.operator_interrupts` is a list of `OperatorInterrupt(after, wait_s=0.0, text)` entries
+for `--inject` runs (`lightfall.stories.agents.prepare_injected`):
+
+- `watch_interrupts(conv, trace, story.operator_interrupts)` adds a listener to `trace`. When
+  a non-`operator` event matches `item.after` (parsed with `checks._parse_token` and
+  `_matches`), the item is removed from the pending list (so each interrupt fires at most
+  once) and a `QTimer.singleShot` on the main thread waits `wait_s` seconds, logs
+  `trace.add("operator", text=item.text, mid_turn=False, interrupted=True)`, and calls
+  `conv.interject(item.text)`.
+- `Conversation.interject(text)` stores `text` in `self._interject`. If the agent is not busy
+  (`not agent.is_busy()`), `_send_interject()` sends `text` immediately via
+  `agent.query_sync(text)`. If a turn is running, `interject` calls `agent.cancel()` to cancel
+  the current turn; when `query_completed` fires (`_on_completed`, or after a 10 s fallback
+  timer if the cancelled turn never reports completion), `_send_interject()` increments
+  `operator_turns` and sends `text` with `agent.query_sync(text)`.
+- This is **interrupt-then-re-prompt** (the assistant's running turn is cancelled and `text`
+  is sent as the next prompt), not a message delivered mid-turn.

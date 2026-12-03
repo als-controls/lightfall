@@ -77,6 +77,7 @@ class Conversation(QObject):
         self._answer = answer_question
         self._turn = 0
         self._done = False
+        self._interject: str | None = None
         self._t0 = 0.0
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -148,8 +149,34 @@ class Conversation(QObject):
                    for i, q in enumerate(questions or [])}
         self.agent.respond_to_question(request_id, answers)
 
+    def interject(self, text: str) -> None:
+        """Say *text* now: stop the agent's turn and send it as the next prompt (an
+        operator who interrupts). If no turn is running it is simply the next prompt."""
+        if self._done:
+            return
+        self._interject = text
+        busy = getattr(self.agent, "is_busy", None)
+        if callable(busy) and not busy():
+            self._send_interject()
+            return
+        try:
+            self.agent.cancel()
+        except Exception:  # noqa: BLE001
+            logger.debug("stories: cancel for an interjection failed", exc_info=True)
+        # If the cancelled turn never reports completion, say it anyway.
+        QTimer.singleShot(10_000, lambda: self._interject and self._send_interject())
+
+    def _send_interject(self) -> None:
+        text, self._interject = self._interject, None
+        if text and not self._done:
+            self.result.operator_turns += 1
+            self.agent.query_sync(text)
+
     def _on_completed(self) -> None:
         if self._done:
+            return
+        if self._interject is not None:
+            self._send_interject()
             return
         r = self.result
         prompt = self._next(self._turn, r.texts[-1] if r.texts else "")
@@ -307,6 +334,8 @@ def prepare_injected(story, host, trace, *, assistant: str | None = None,
 
     conv = Conversation(agent, story.story.strip(), next_prompt=next_prompt,
                         answer_question=answer, deadline=time.monotonic() + story.timeout_s)
+    if story.operator_interrupts:
+        watch_interrupts(conv, trace, story.operator_interrupts)
 
     def finalize() -> DriveResult:
         stop_agent(agent)
@@ -314,6 +343,31 @@ def prepare_injected(story, host, trace, *, assistant: str | None = None,
         return conv.result
 
     return conv, finalize
+
+
+def watch_interrupts(conv: Conversation, trace, interrupts) -> None:
+    """Fire each operator interrupt once, *wait_s* after its first matching event."""
+    from lightfall.stories.checks import _matches, _parse_token
+    from lightfall.utils.threads import invoke_in_main_thread
+
+    pending = list(interrupts)
+
+    def say(item) -> None:
+        trace.add("operator", text=item.text, mid_turn=False, interrupted=True)
+        conv.interject(item.text)
+
+    def on_event(event: dict) -> None:
+        if event.get("kind") == "operator":
+            return
+        for item in list(pending):
+            kind, glob = _parse_token(item.after)
+            if _matches(event, kind, glob):
+                pending.remove(item)
+                invoke_in_main_thread(
+                    lambda item=item: QTimer.singleShot(int(item.wait_s * 1000),
+                                                        lambda: say(item)))
+
+    trace.add_listener(on_event)
 
 
 def run_injected(story, host, trace, *, assistant: str | None = None,
