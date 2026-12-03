@@ -265,7 +265,7 @@ def summary_markdown(rows: list[Row], by: tuple[str, ...]) -> str:
     head = [*by, "passed", "90% interval", "median cost", "median wall"]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in rows:
-        cells = [r.title if k == "story" and r.title else g for k, g in zip(by, r.group)]
+        cells = [r.title if k == "story" and r.title else g for k, g in zip(by, r.group, strict=True)]
         wall = f"{r.median_wall:.0f} s" if r.median_wall is not None else "—"
         lines.append("| " + " | ".join([*cells, f"{r.passed}/{r.total}",
                                         f"{_pct(r.low)}–{_pct(r.high)}",
