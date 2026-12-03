@@ -513,28 +513,33 @@ class AdaptiveHeatmapVisualization(ImageViewToolbarMixin, BaseVisualization):
         if self._adaptive is None or self._current_index < 0:
             self._target_scatter.clear()
             return
-        if "targets" not in self._adaptive:
-            self._target_scatter.clear()
-            return
 
         from lightfall.utils.threads import QThreadFuture
         from lightfall.utils.tiled_helpers import fetch_frame
 
         idx = self._current_index
-        targets_client = self._adaptive["targets"]
+        adaptive = self._adaptive
         # target_shape is recorded by tsuchinoko's TiledPublisher in the
         # data_keys metadata (parallels grid_shape for posterior arrays).
         # Falls back to (-1, 2) for legacy runs that stored raveled pairs.
         target_shape = self._target_logical_shape()
 
-        def do_fetch() -> np.ndarray:
-            return fetch_frame(targets_client, idx)
+        def do_fetch() -> np.ndarray | None:
+            # The key lookups are HTTP requests on a composite stream, so
+            # they run here too: a Tiled error lands in except_slot instead
+            # of escaping this sigTimeChanged slot on the GUI thread.
+            if "targets" not in adaptive:
+                return None
+            return fetch_frame(adaptive["targets"], idx)
 
-        def on_result(targets: np.ndarray) -> None:
+        def on_result(targets: np.ndarray | None) -> None:
             if idx != self._current_index:
                 return  # Stale
             try:
-                self._apply_target_scatter(targets, target_shape)
+                if targets is None:
+                    self._target_scatter.clear()
+                else:
+                    self._apply_target_scatter(targets, target_shape)
             except RuntimeError:
                 pass
 
@@ -544,6 +549,7 @@ class AdaptiveHeatmapVisualization(ImageViewToolbarMixin, BaseVisualization):
             except_slot=lambda e: logger.debug(
                 "Target overlay fetch failed: {}", e,
             ),
+            log_exceptions=False,
             register=False,
             name=f"targets-{idx}",
         )

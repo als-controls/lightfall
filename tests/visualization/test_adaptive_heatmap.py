@@ -652,3 +652,82 @@ class TestTargetOverlay:
             qtbot, n_iters=1, target_legacy_1d=True,
         )
         assert w._target_logical_shape() is None
+
+
+class _FlakyContainer(FakeContainer):
+    """Adaptive stream whose key lookups start failing, like a Tiled 401.
+
+    A real composite stream answers ``"targets" in stream`` and
+    ``stream["targets"]`` with an HTTP request, so an expired session key
+    makes them raise (GlitchTip LIGHTFALL-T).
+    """
+
+    fail = False
+
+    def __contains__(self, key: str) -> bool:
+        if self.fail:
+            raise RuntimeError("401: Not enough permissions")
+        return super().__contains__(key)
+
+    def __getitem__(self, key: str):
+        if self.fail:
+            raise RuntimeError("401: Not enough permissions")
+        return super().__getitem__(key)
+
+
+class TestTargetOverlayAsync:
+    """Scrubbing fetches the target overlay off the GUI thread."""
+
+    def _setup(self, qtbot, **stream_kwargs):
+        from lightfall.visualization.widgets.adaptive.heatmap import (
+            AdaptiveHeatmapVisualization,
+        )
+
+        base = _make_adaptive_stream(**stream_kwargs)
+        adaptive = _FlakyContainer(
+            children={k: base[k] for k in base.keys()},
+            metadata=base.metadata,
+        )
+        w = AdaptiveHeatmapVisualization()
+        qtbot.addWidget(w)
+        w.set_run(_make_run(adaptive))
+        w.set_stream("adaptive")
+        return w, adaptive
+
+    @staticmethod
+    def _wait_idle(qtbot, w):
+        qtbot.waitUntil(lambda: not w._image_view._in_flight, timeout=5000)
+
+    def test_scrub_draws_targets_for_new_iteration(self, qtbot):
+        w, adaptive = self._setup(qtbot, n_iters=3, target_n_max=2)
+        self._wait_idle(qtbot, w)
+        w._target_scatter.clear()
+
+        w._on_iteration_changed(0, 0.0)
+        self._wait_idle(qtbot, w)
+
+        data = w._target_scatter.getData()
+        expected = np.asarray(adaptive["targets"][0]).reshape(2, 2)
+        np.testing.assert_allclose(data[0], expected[:, 0])
+        np.testing.assert_allclose(data[1], expected[:, 1])
+
+    def test_tiled_error_during_scrub_stays_off_gui_thread(self, qtbot):
+        # LIGHTFALL-T: the "targets" lookup ran in the sigTimeChanged slot,
+        # so a Tiled error escaped as an unhandled main-thread exception.
+        w, adaptive = self._setup(qtbot, n_iters=3)
+        self._wait_idle(qtbot, w)
+        adaptive.fail = True
+
+        w._on_iteration_changed(0, 0.0)  # must not raise
+        self._wait_idle(qtbot, w)
+
+    def test_stream_without_targets_clears_scatter(self, qtbot):
+        w, _adaptive = self._setup(qtbot, n_iters=2, has_targets=False)
+        self._wait_idle(qtbot, w)
+        w._target_scatter.setData(x=[1.0], y=[2.0])
+
+        w._on_iteration_changed(0, 0.0)
+        self._wait_idle(qtbot, w)
+
+        data = w._target_scatter.getData()
+        assert data[0] is None or len(data[0]) == 0
