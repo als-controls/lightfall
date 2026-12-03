@@ -31,6 +31,12 @@ from lightfall.ui.panels.stories.run_view import RunView
 from lightfall.ui.surface.tree import HIDDEN_PROPERTY
 from lightfall.utils.logging import logger
 
+def _default_client() -> Any:
+    from lightfall.scopes.client import ScopesClient
+
+    return ScopesClient()
+
+
 _ROLE_PATH = Qt.ItemDataRole.UserRole
 _ROLE_WRITABLE = Qt.ItemDataRole.UserRole + 1
 _MARK = {"passed": "✔", "failed": "✘", "aborted": "■", "error": "!", None: "·"}
@@ -50,6 +56,10 @@ class StoriesPanel(BasePanel):
         proactive_init=False,
         keywords=["stories", "evaluation", "user story", "test"],
     )
+
+    #: (chain, roles, policy) provider and the publish dialog's client; tests replace them.
+    scope_state: Any = None
+    client_factory: Any = None
 
     def __init__(self, parent: QWidget | None = None, *, user_dir: Path | None = None,
                  extra_folders: list[Path] | None = None, results_root: Path | None = None,
@@ -74,8 +84,12 @@ class StoriesPanel(BasePanel):
         self.add_folder_button = QPushButton("Add folder…")
         self.refresh_button = QPushButton("Refresh")
         self.run_button = QPushButton("Run")
+        self.publish_button = QPushButton("Publish…")
+        self.shared_button = QPushButton("Show in Shared Content")
         for b, name in ((self.new_button, "New story"), (self.add_folder_button, "Add folder"),
-                        (self.refresh_button, "Refresh stories"), (self.run_button, "Run story")):
+                        (self.refresh_button, "Refresh stories"), (self.run_button, "Run story"),
+                        (self.publish_button, "Publish story"),
+                        (self.shared_button, "Show in Shared Content")):
             b.setAccessibleName(name)
             bar.addWidget(b)
         bar.addStretch(1)
@@ -110,6 +124,8 @@ class StoriesPanel(BasePanel):
         self.add_folder_button.clicked.connect(self.pick_folder)
         self.refresh_button.clicked.connect(self.refresh)
         self.run_button.clicked.connect(lambda: self.run_selected(None))
+        self.publish_button.clicked.connect(self.publish_selected)
+        self.shared_button.clicked.connect(self.show_in_shared_content)
         self.tree.currentItemChanged.connect(self._on_selected)
         self.editor.dirty_changed.connect(self._on_dirty)
         self.editor.saved.connect(self._on_saved)
@@ -350,3 +366,61 @@ class StoriesPanel(BasePanel):
         for b in (self.run_button, self.results_view.rerun_button,
                   self.results_view.rerun_n_button):
             b.setEnabled(ok and not busy)
+        mine = ok and self.current.source.kind == "user"
+        self.publish_button.setVisible(bool(self._publishable_scopes()))
+        self.publish_button.setEnabled(bool(mine))
+        self.shared_button.setVisible(bool(self.current and self.current.source.kind == "shared"))
+
+    # --- publishing (D6) -----------------------------------------------------------------
+    def _scope_state(self):
+        from lightfall.content import actions
+
+        return (self.scope_state or actions.current_scope_state)()
+
+    def _publishable_scopes(self) -> list[str]:
+        from lightfall.content import actions
+
+        try:
+            chain, roles, _policy = self._scope_state()
+            return actions.publishable_scopes(chain, roles)
+        except Exception:  # noqa: BLE001
+            return []
+
+    def publish_selected(self) -> Any:
+        """Open the Shared Content publish dialog for the selected story in My stories."""
+        from lightfall.content import actions
+        from lightfall.content.publish import LocalItem
+        from lightfall.content.store import valid_item
+
+        row = self.current
+        if row is None or row.error or row.source.kind != "user":
+            return None
+        if self.editor.dirty and not self.editor.save():
+            self.info.setText("Save the story (or fix it) before publishing it.")
+            return None
+        if not valid_item("story", row.name):
+            self.info.setText(f"Rename the file before publishing: '{row.name}' must use only "
+                              "letters, digits, '.', '_' and '-' (64 at most).")
+            return None
+        chain, roles, policy = self._scope_state()
+        scopes = actions.publishable_scopes(chain, roles)
+        if not scopes:
+            return None
+        from lightfall.ui.dialogs.content_publish_dialog import (
+            ContentPublishDialog,
+            thread_runner,
+        )
+
+        client = (self.client_factory or _default_client)()
+        dlg = ContentPublishDialog(LocalItem("story", row.name, row.path), scopes, roles, policy,
+                                   client=client, run=thread_runner, parent=self)
+        dlg.finished.connect(lambda *_: self._refresh_timer.start())
+        self._dialogs = [*getattr(self, "_dialogs", []), dlg]
+        dlg.open()
+        return dlg
+
+    def show_in_shared_content(self) -> None:
+        window = self.window()
+        dm = getattr(window, "_docking_manager", None)
+        if dm is not None:
+            dm.show_panel("shared_content")

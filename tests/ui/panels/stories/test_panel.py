@@ -324,3 +324,54 @@ def test_launcher_presets_the_repeat_count(qtbot, dirs, monkeypatch):
     assert launch.Launcher.for_window(w) is lau
     assert lau.open_preflight(user / "move.story.yaml", repeat=3)
     assert lau.preflight.repeat.value() == 3
+
+
+def test_publish_is_hidden_without_publishable_scopes(panel, dirs):
+    user, _, _ = dirs
+    panel.scope_state = lambda: ((), {}, None)
+    panel.select(user / "move.story.yaml")
+    assert not panel.publish_button.isVisibleTo(panel)
+    assert panel.publish_selected() is None
+
+
+def test_publish_opens_the_shared_content_dialog_with_the_story(panel, dirs, monkeypatch):
+    from lightfall.scopes.client import ContentPolicy
+    from lightfall.ui.dialogs import content_publish_dialog as cpd
+
+    user, shared, _ = dirs
+    opened = []
+
+    class FakeDialog(QObject):
+        finished = Signal(int)
+
+        def __init__(self, item, scopes, roles, policy, *, client, run, parent):
+            super().__init__()
+            opened.append((item, scopes))
+
+        def open(self):
+            pass
+
+    monkeypatch.setattr(cpd, "ContentPublishDialog", FakeDialog)
+    panel.scope_state = lambda: (("facility", "branch:7.0.1.1"),
+                                 {"branch:7.0.1.1": "maintainer"}, ContentPolicy())
+    panel.client_factory = lambda: object()
+    panel.select(user / "move.story.yaml")
+    assert panel.publish_button.isVisibleTo(panel) and panel.publish_button.isEnabled()
+    assert panel.publish_selected() is not None
+    item, scopes = opened[0]
+    assert (item.type, item.name, item.path) == ("story", "move", user / "move.story.yaml")
+    assert scopes == ["branch:7.0.1.1"]
+    panel.select(shared / "other.story.yaml")  # not mine: no publish
+    assert not panel.publish_button.isEnabled() and panel.publish_selected() is None
+
+
+def test_publish_refuses_a_name_the_server_would_refuse(panel, dirs):
+    from lightfall.scopes.client import ContentPolicy
+
+    user, _, _ = dirs
+    bad = user / "has space.story.yaml"
+    bad.write_text(GOOD.replace("Move it", "Spaced"), encoding="utf-8")
+    panel.refresh()
+    panel.scope_state = lambda: (("branch:x",), {"branch:x": "maintainer"}, ContentPolicy())
+    panel.select(bad)
+    assert panel.publish_selected() is None and "Rename the file" in panel.info.text()
