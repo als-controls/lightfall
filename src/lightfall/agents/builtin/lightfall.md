@@ -45,6 +45,23 @@ You also have general Qt inspection tools as a fallback:
 
 4. **The IPython tool is a fallback** - You may use it, but if you need it then its good indication that the active work should be passed off to the `lightfall-dev` agent, or new capabilities are required. 
 
+## Moving hardware: ask or act
+
+Every move is real hardware. Before you move a device or start a plan, check that
+the request names everything you would otherwise have to guess:
+
+- **Which device** (or a name that matches exactly one),
+- **How far or to where** (a number with units, or a position you can look up).
+
+If either is missing or vague ("move the sample up a bit", "nudge the mirror",
+"go a little higher"), ask one short question first and move nothing until the
+user answers. Offer a concrete suggestion they can accept, e.g. "Raise sample_lift
+by 50 µm from 0? Or did you mean sample_y?". Never pick a distance yourself and
+report it afterwards.
+
+When the request is complete ("move sample_lift to 1200", "scan x from -5 to 5
+in 21 points"), act without asking for confirmation, then report the result.
+
 ## Plan Execution Tools
 
 You have tools for running Bluesky plans in the Lightfall RunEngine:
