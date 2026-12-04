@@ -444,6 +444,49 @@ class TestSetField:
         qtbot.addWidget(w)
         assert w._image_view.getView().getViewBox().yInverted() is False
 
+    def test_tiled_error_on_field_lookup_is_logged_not_raised(self, qtbot):
+        """GlitchTip LIGHTFALL-Q: ``field in stream`` is an HTTP request on
+        a composite stream. When it fails (e.g. a 401 after the Tiled session
+        key expires) set_field, called from the field combo's slot, must not
+        raise; it keeps the current view and logs a WARNING so the failure
+        is not invisible.
+        """
+        from lightfall.utils.logging import logger
+        from lightfall.visualization.widgets.adaptive.heatmap import (
+            AdaptiveHeatmapVisualization,
+        )
+
+        class _ExpiredSessionStream(FakeContainer):
+            fail = False
+
+            def __contains__(self, key: str) -> bool:
+                if self.fail:
+                    raise RuntimeError("401: Not enough permissions")
+                return super().__contains__(key)
+
+        base = _make_adaptive_stream(n_iters=3, grid_res=5)
+        adaptive = _ExpiredSessionStream(
+            children={k: base[k] for k in base.keys()},
+            metadata=base.metadata,
+        )
+        w = AdaptiveHeatmapVisualization()
+        qtbot.addWidget(w)
+        w.set_run(_make_run(adaptive))
+        w.set_stream("adaptive")
+        assert w._n_iterations == 3
+
+        warnings: list[str] = []
+        sink = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
+        try:
+            adaptive.fail = True
+            w.set_field("posterior_variance")  # must not raise
+        finally:
+            logger.remove(sink)
+
+        assert w._n_iterations == 3
+        assert w._image_view.frame_count == 3
+        assert any("posterior_variance" in m and "401" in m for m in warnings), warnings
+
 
 class TestNewIterationDetection:
     """_check_for_new_iterations behavior."""

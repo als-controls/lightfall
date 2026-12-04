@@ -234,7 +234,19 @@ class AdaptiveHeatmapVisualization(ImageViewToolbarMixin, BaseVisualization):
     def set_field(self, field_name: str) -> None:
         self._field_name = field_name
 
-        if self._adaptive is None or field_name not in self._adaptive:
+        if self._adaptive is None:
+            return
+        # On a composite stream the membership test is an HTTP request, and
+        # this runs in the field combo's slot, so a Tiled error (e.g. a 401
+        # once the session key expires) must not escape. WARNING, not DEBUG:
+        # returning here keeps the previous field's image and fetches no
+        # frame, so nothing else would report the failure.
+        try:
+            present = field_name in self._adaptive
+        except Exception as exc:
+            logger.warning("AdaptiveHeatmap: cannot look up field '{}': {}", field_name, exc)
+            return
+        if not present:
             return
 
         # Count iterations from array shape
