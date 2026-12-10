@@ -47,6 +47,31 @@ def _sqlite_storage():
         simple.ensure_uri = original
 
 
+#: An evaluation launched from inside a Claude Code session must not hand that session's
+#: state to its agents (task list, messaging socket, session id). Auth and provider choice
+#: stay.
+KEEP_CLAUDE_ENV = frozenset({"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
+                             "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_GIT_BASH_PATH"})
+
+
+def inherited_session_env(environ=None) -> list[str]:
+    """Names of the Claude Code session variables in *environ* (default ``os.environ``)
+    that an evaluation's agents must not inherit."""
+    environ = os.environ if environ is None else environ
+    return [k for k in environ
+            if (k == "CLAUDECODE" or k.startswith(("CLAUDE_CODE_", "CLAUDE_PID", "CLAUDE_EFFORT",
+                                                    "CLAUDE_AGENT_SDK")))
+            and k not in KEEP_CLAUDE_ENV]
+
+
+def clean_env(environ=None) -> dict[str, str]:
+    """A copy of *environ* without the inherited session variables (for subprocesses)."""
+    environ = dict(os.environ if environ is None else environ)
+    for k in inherited_session_env(environ):
+        environ.pop(k, None)
+    return environ
+
+
 class SimEnvironment:
     """One evaluation session. Use as a context manager.
 
@@ -71,6 +96,7 @@ class SimEnvironment:
         self.tiled = None
         self.documents: list[tuple[str, dict]] = []
         self._previous_seed: str | None = None
+        self._stripped_env: dict[str, str] = {}
 
     # --- lifecycle ---------------------------------------------------------
     def __enter__(self) -> SimEnvironment:
@@ -79,6 +105,7 @@ class SimEnvironment:
             os.environ.pop("LIGHTFALL_SIM_SEED", None)
         else:
             os.environ["LIGHTFALL_SIM_SEED"] = str(self.seed)
+        self._stripped_env = {k: os.environ.pop(k) for k in inherited_session_env()}
         self.app = _qapp()
         self._sign_in()
         # Engine before devices, as in the app: device connection checks run on worker
@@ -107,6 +134,8 @@ class SimEnvironment:
             os.environ.pop("LIGHTFALL_SIM_SEED", None)
         else:
             os.environ["LIGHTFALL_SIM_SEED"] = self._previous_seed
+        os.environ.update(self._stripped_env)
+        self._stripped_env = {}
 
     def _sign_in(self) -> None:
         if self.role is None:
