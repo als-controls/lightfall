@@ -118,6 +118,7 @@ class ScopedBackend(PreferenceBackend):
     chain_changed = Signal(object)  # ChainInfo, when the resolved chain changes
     awaiting_changed = Signal(str)  # key, when its writes awaiting key approval change
     online = Signal()  # a fetch reached the server, user scope included
+    settled = Signal()  # once per activation: the first fetch finished (or failed)
 
     def __init__(self, local: Any, *, client: Any, cache: SnapshotCache, journal: WriteJournal,
                  bind: str, identity: str, registry: SpecRegistry | None = None,
@@ -153,6 +154,7 @@ class ScopedBackend(PreferenceBackend):
         self._facility_label = ""
         self._active = False
         self._refreshing = False
+        self._settled = False
         self._migrating = False
         # Also kept in memory: if the YAML marker can't be written, don't migrate again.
         self._migrated_here = False
@@ -184,6 +186,16 @@ class ScopedBackend(PreferenceBackend):
     @property
     def active(self) -> bool:
         return self._active
+
+    @property
+    def loading(self) -> bool:
+        """Active, but the first fetch hasn't finished: reads fall back to the YAML."""
+        return self._active and not self._settled
+
+    def _settle(self) -> None:
+        if not self._settled:
+            self._settled = True
+            self.settled.emit()
 
     def _subscribe_events(self) -> None:
         try:
@@ -282,6 +294,7 @@ class ScopedBackend(PreferenceBackend):
 
     def activate(self) -> None:
         self._active = True
+        self._settled = False
         if self._poll_ms:
             self._timer.start(self._poll_ms)
         self._subscribe_events()
@@ -304,6 +317,7 @@ class ScopedBackend(PreferenceBackend):
         self._roles = {}
         self._facility_label = ""
         self._refreshing = False
+        self._settled = False
         self._migrating = False
         self._written.clear()
         self._resending.clear()
@@ -648,6 +662,7 @@ class ScopedBackend(PreferenceBackend):
     def _on_state_failed(self, exc: Exception) -> None:
         self._refreshing = False
         logger.info("Scoped settings unavailable: {}", exc)
+        self._settle()
         self._maybe_refresh_again()
 
     def _maybe_refresh_again(self) -> None:
@@ -710,6 +725,7 @@ class ScopedBackend(PreferenceBackend):
             if waiting:
                 self._resend_queued(waiting)
         self._move_console_keys(registered_console_keys())
+        self._settle()
         self._maybe_refresh_again()
 
     def _move_console_keys(self, keys: frozenset[str]) -> None:
