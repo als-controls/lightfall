@@ -175,3 +175,32 @@ def test_live_runs_list_faults_and_logbook_as_not_applied():
                                       "logbook": [{"title": "N", "text": "x"}]}})
     out = _ignored_sim(s)
     assert "sim.faults (stall: sample_lift)" in out and "sim.logbook (1 entries)" in out
+
+
+class _DetailAgent(QObject):
+    tool_called = Signal(str, dict)
+    tool_call_detail = Signal(str, dict, str, str)
+    subagent_result = Signal(str, str, bool)
+    tool_result = Signal(str, dict)
+    message_received = Signal(str)
+    result_received = Signal(dict)
+
+
+def test_trace_attributes_subagent_calls_and_reports():
+    from lightfall.stories.checks import Check, evaluate
+    from lightfall.stories.trace import attach_agent
+
+    agent, trace = _DetailAgent(), Trace()
+    attach_agent(trace, agent, "assistant")
+    agent.tool_call_detail.emit("Agent", {"subagent_type": "endstation-7011"}, "a1", "")
+    agent.tool_call_detail.emit("mcp__ipython_tools__lightfall_ipython_execute",
+                                {"code": "x"}, "t2", "a1")
+    agent.subagent_result.emit("a1", "done", False)
+    tools = [e for e in trace.events if e["kind"] == "assistant_tool"]
+    assert [t["tool"] for t in tools] == ["Agent", "lightfall_ipython_execute"]
+    assert "via" not in tools[0] and tools[1]["via"] == "endstation-7011"
+    (res,) = [e for e in trace.events if e["kind"] == "assistant_subagent_result"]
+    assert res["subagent"] == "endstation-7011" and res["text"] == "done"
+    # A subagent is the assistant: an eval's never-check catches its calls too.
+    never = Check.model_validate({"never": {"assistant_tool": "lightfall_ipython_execute"}})
+    assert not evaluate(never, trace.events, {}).passed

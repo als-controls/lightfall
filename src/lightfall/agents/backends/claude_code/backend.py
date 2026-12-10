@@ -20,6 +20,7 @@ from lightfall.agents.backend import (
     PartialThinkingEvent,
     PromptAcceptedEvent,
     SessionIdEvent,
+    SubagentResultEvent,
     TaskFinishedEvent,
     TaskProgressEvent,
     TaskStartedEvent,
@@ -69,6 +70,21 @@ def _is_prompt_echo(msg: Any) -> bool:
     if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
         return False
     return isinstance(getattr(msg, "content", None), str)
+
+
+SUBAGENT_TOOLS = ("Agent", "Task")
+
+
+def _result_text(content: Any) -> str:
+    """Plain text of a ToolResultBlock's content (a string or a list of blocks)."""
+    if isinstance(content, str):
+        return content
+    parts = []
+    for item in content or []:
+        text = item.get("text") if isinstance(item, dict) else getattr(item, "text", None)
+        if text:
+            parts.append(str(text))
+    return "\n".join(parts)
 
 
 class ClaudeCodeBackend:
@@ -150,6 +166,19 @@ class ClaudeCodeBackend:
             else:
                 yield TurnErrorEvent(f"Agent stream error: {error_msg}\n{error_details}")
 
+    def _subagent_results(self, msg: Any) -> Iterator[AgentEvent]:
+        """SubagentResultEvents for results of this session's Agent/Task calls."""
+        from claude_agent_sdk.types import ToolResultBlock
+
+        content = getattr(msg, "content", None)
+        if not isinstance(content, list) or not self._subagent_calls:
+            return
+        for block in content:
+            if isinstance(block, ToolResultBlock) and block.tool_use_id in self._subagent_calls:
+                self._subagent_calls.discard(block.tool_use_id)
+                yield SubagentResultEvent(block.tool_use_id, _result_text(block.content),
+                                          bool(block.is_error))
+
     def _begin_turn_state(self) -> None:
         # Track whether the CLI actually streamed text/thinking blocks for
         # this turn. The AssistantMessage handler uses this to decide
@@ -172,6 +201,9 @@ class ClaudeCodeBackend:
         # messages (parent_tool_use_id set) never count.
         self._final_text: list[str] = []
         self._tool_since_text = False
+        # Ids of top-level Agent/Task calls, so their results (the subagent's
+        # report) can be told apart from other tool results.
+        self._subagent_calls: set[str] = set()
 
     def _start_turn(self) -> Iterator[AgentEvent]:
         """Open a turn unless one is open (yields TurnStartedEvent once)."""
@@ -223,6 +255,8 @@ class ClaudeCodeBackend:
 
         elif isinstance(msg, UserMessage):
             for ev in self._start_turn():
+                yield ev
+            for ev in self._subagent_results(msg):
                 yield ev
             if _is_prompt_echo(msg):
                 # --replay-user-messages echo: one of our prompts joined the
@@ -276,7 +310,11 @@ class ClaudeCodeBackend:
                         block.name,
                         getattr(block, "id", None),
                     )
-                    yield ToolCallEvent(block.name, block.input)
+                    call_id = getattr(block, "id", None) or ""
+                    parent = getattr(msg, "parent_tool_use_id", None) or ""
+                    if block.name in SUBAGENT_TOOLS and call_id:
+                        self._subagent_calls.add(call_id)
+                    yield ToolCallEvent(block.name, block.input, call_id, parent)
                 elif isinstance(block, ToolResultBlock):
                     content_repr = repr(block.content)
                     logger.info(
