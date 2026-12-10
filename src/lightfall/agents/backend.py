@@ -23,12 +23,25 @@ class ThinkingBlockEvent:
 class ToolCallEvent:
     name: str
     input: dict[str, Any]
+    #: The call's id, when the backend has one.
+    tool_use_id: str = ""
+    #: Set when a subagent made the call: the id of the parent's Agent/Task call.
+    parent_tool_use_id: str = ""
 
 
 @dataclass(frozen=True)
 class ToolResultEvent:
     tool_use_id: str
     payload: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class SubagentResultEvent:
+    """What a subagent reported back: the result of the parent's Agent/Task call."""
+
+    tool_use_id: str
+    text: str
+    is_error: bool = False
 
 
 @dataclass(frozen=True)
@@ -130,7 +143,7 @@ class TurnErrorEvent:
 
 
 AgentEvent = (
-    TextBlockEvent | ThinkingBlockEvent | ToolCallEvent | ToolResultEvent
+    TextBlockEvent | ThinkingBlockEvent | ToolCallEvent | ToolResultEvent | SubagentResultEvent
     | PartialStartedEvent | PartialTextEvent | PartialThinkingEvent | PartialFinishedEvent
     | TaskStartedEvent | TaskProgressEvent | TaskFinishedEvent
     | TurnStartedEvent | PromptAcceptedEvent

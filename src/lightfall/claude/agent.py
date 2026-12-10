@@ -299,6 +299,8 @@ class QtClaudeAgent(QObject):
     message_received = Signal(str)
     thinking_received = Signal(str)
     tool_called = Signal(str, dict)
+    tool_call_detail = Signal(str, dict, str, str)  # name, input, id, parent id
+    subagent_result = Signal(str, str, bool)  # Agent/Task call id, report, is_error
     tool_result = Signal(str, dict)
     error_occurred = Signal(str)
     query_completed = Signal()
@@ -703,6 +705,9 @@ class QtClaudeAgent(QObject):
         self._worker.message_received.connect(self.message_received)
         self._worker.thinking_received.connect(self.thinking_received)
         self._worker.tool_called.connect(self.tool_called)
+        for name in ("tool_call_detail", "subagent_result"):
+            if hasattr(self._worker, name):  # the legacy worker lacks them
+                getattr(self._worker, name).connect(getattr(self, name))
         self._worker.tool_result.connect(self.tool_result)
         self._worker.error_occurred.connect(self.error_occurred)
         self._worker.query_completed.connect(self.query_completed)

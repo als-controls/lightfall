@@ -55,7 +55,10 @@ def evidence_server(trace, host) -> ToolServer:
 
     @tool(name="trace_query",
           description="Events the run recorded, oldest first. Filter by kind (glob, e.g. "
-                      "'run_*', 'device_change', 'assistant_tool', 'toast') and/or text.",
+                      "'run_*', 'device_change', 'assistant_tool', 'toast') and/or text. "
+                      "A subagent the assistant started counts as the assistant: its "
+                      "tool calls are assistant_tool events with 'via' set, and its "
+                      "report back is assistant_subagent_result.",
           input_schema={"type": "object", "properties": {
               "kind": {"type": "string"}, "contains": {"type": "string"},
               "limit": {"type": "number", "description": "Default 100."}}})
