@@ -229,6 +229,7 @@ class PreferencesManager(QObject):
     scopes_changed = Signal(object)  # ScopeInfo
     awaiting_approval_changed = Signal(str)  # key whose writes awaiting approval changed
     scopes_online = Signal()  # server scopes fetched online (user scope included)
+    scopes_settled = Signal()  # server scopes' first fetch finished (or failed)
 
     _instance: PreferencesManager | None = None
     _lock = threading.RLock()
@@ -587,6 +588,7 @@ class PreferencesManager(QObject):
         backend.chain_changed.connect(self._on_scoped_chain)
         backend.awaiting_changed.connect(self.awaiting_approval_changed)
         backend.online.connect(self.scopes_online)
+        backend.settled.connect(self.scopes_settled)
         backend.set_fallback(self._pre_scope_get)
         self._scoped = backend
         backend.activate()
@@ -606,6 +608,7 @@ class PreferencesManager(QObject):
         backend.chain_changed.disconnect(self._on_scoped_chain)
         backend.awaiting_changed.disconnect(self.awaiting_approval_changed)
         backend.online.disconnect(self.scopes_online)
+        backend.settled.disconnect(self.scopes_settled)
         self._scoped = None
         backend.deactivate()
         backend.deleteLater()
@@ -633,6 +636,11 @@ class PreferencesManager(QObject):
         site = self._site()
         return derived_default(key, getattr(site, "bind", None),
                                getattr(site, "facility", "") or "")
+
+    @property
+    def scopes_loading(self) -> bool:
+        """Server scopes are active but haven't loaded yet: scoped keys read as local."""
+        return self._scoped is not None and bool(getattr(self._scoped, "loading", False))
 
     @property
     def scope_info(self) -> ScopeInfo:

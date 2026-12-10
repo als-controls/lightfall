@@ -149,7 +149,7 @@ if skipped:
   - `happi.Client.load_device` + `wait_for_connection` succeeded for `huber_arm`, `sample_y`, `ll_vert_trans`, `grating_pitch`, `epics_if`, `image_fwhm`, `marana_temperature` and `temp_ch4_air_temp`.
   - `Beam Current` (CALab `cmm:beam_current`) is marked not in use at 6.0.2, so it has no `BCS602:` PV.
   - 2026-11-05: `EPICS_IF` was excluded as not a motor, leaving 75 items (40 / 10 / 25). The row was moved to the `beamline:6.0.2` scope after binding the PC (`site.bind`).
-  - Scoped device rows are **not** applied at startup: the catalog is built from local rows before scoped settings come online. Re-apply with a Settings → Devices save, or with `startup.apply_backend_rows(load_rows(prefs.get), build_context(prefs.get))`, until that is fixed. After editing the JSON, `DeviceCatalog.get_instance().reload_backends()` picks up the change without dropping live connections.
+  - Scoped device rows were **not** applied at startup: the catalog was built from local rows before scoped settings came online. Since 2026-12-10 this is fixed: `follow_backend_rows` (`devices/backend_types/follow.py`) re-applies the rows once scoped preferences settle, and whenever they change. No manual re-apply is needed. After editing the JSON, `DeviceCatalog.get_instance().reload_backends()` picks up the change without dropping live connections.
 
 ## Open questions (resolve during integration testing)
 - ~~PV naming~~ and ~~motor record vs plain signal~~ are resolved (see Evidence). `CAEN3` (from the user's early example) is still unexplained. It may be an AI on a different beamline's config.
