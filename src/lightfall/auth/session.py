@@ -343,18 +343,18 @@ class SessionManager(QObject):
         blocks for noticeable wall time, switch to a thread pool here.
         """
         from lightfall.logbook.url import get_logbook_base_url
-        from lightfall.services.tiled_service import get_tiled_base_url
 
-        urls = {
-            "tiled": get_tiled_base_url().rstrip("/") + "/api/v1",
-            "logbook": get_logbook_base_url().rstrip("/") + "/api/v1",
-        }
-        # CSM: one key per distinct CSM base URL among enabled device-backend rows.
+        # CSM first: one key per distinct CSM base URL among device-backend rows.
+        # Its key is what asks CSM which Tiled server this console uses, so the
+        # Tiled key below is minted against that server (tiled_discovery).
+        csm_urls: dict[str, str] = {}
+        csm_bases: list[str] = []
         try:
             from lightfall.devices.backend_types.csm import csm_mint_targets, csm_service_id
 
             for base in csm_mint_targets():
-                urls[csm_service_id(base)] = base + "/api/v1"
+                csm_bases.append(base)
+                csm_urls[csm_service_id(base)] = base + "/api/v1"
         except Exception as e:  # prefs unavailable (headless) -> no CSM keys
             logger.debug("CSM mint targets unavailable: {}", e)
 
@@ -367,6 +367,90 @@ class SessionManager(QObject):
         note = f"lightfall {hostname} {sub}"
 
         lifetime = self._session_key_lifetime()
+        self._mint_keys(csm_urls, bearer_token, lifetime, note)
+        tiled_base = self._discover_tiled_base(csm_bases)
+        self._mint_keys(
+            {
+                "tiled": tiled_base.rstrip("/") + "/api/v1",
+                "logbook": get_logbook_base_url().rstrip("/") + "/api/v1",
+            },
+            bearer_token,
+            lifetime,
+            note,
+        )
+
+        # Bearer + refresh + id_token are no longer used by any consumer
+        # (auth-v2). Preserve id_token for KeycloakAuthProvider.logout, then
+        # discard the rest. Storing on the manager (not Session) makes the
+        # invariant explicit: Session.token is None means "logged in via
+        # auth-v2".
+        if self._session is not None:
+            self._id_token_for_logout = self._session.id_token
+            self._session.token = None
+            self._session.refresh_token = None
+            self._session.id_token = None
+
+    def _discover_tiled_base(self, csm_bases: list[str]) -> str:
+        """The Tiled server root to mint against: CSM's answer, or the configured one.
+
+        Asks the first CSM whose key was just minted which Tiled server serves
+        this console's ``site.bind`` (lightfall.services.tiled_discovery), and
+        remembers the answer for the session when it should win over the
+        ``tiled_url`` preference. Never raises.
+
+        Args:
+            csm_bases: The CSM base URLs minted this login, facility CSM first.
+
+        Returns:
+            The Tiled server root (no ``/api/v1``).
+        """
+        from lightfall.services import tiled_discovery
+        from lightfall.services.tiled_service import get_tiled_base_url
+
+        tiled_discovery.set_active_url(None)
+        configured = get_tiled_base_url()
+        try:
+            from lightfall.devices.backend_types.csm import csm_service_id
+            from lightfall.scopes.site import get_site_bind
+            from lightfall.services.tiled_service import _load_tiled_url_pref
+
+            bind = get_site_bind()
+            if bind == "facility" or not csm_bases:
+                return configured
+            base = csm_bases[0]
+            key = self.get_api_key(csm_service_id(base))
+            if not key:
+                logger.info("Tiled discovery skipped: no CSM key for {}", base)
+                return configured
+            found = tiled_discovery.discover(base, key, bind)
+            try:
+                explicit = _load_tiled_url_pref() or None
+            except Exception:
+                explicit = None
+            chosen = tiled_discovery.choose_url(explicit, found)
+            if chosen:
+                tiled_discovery.set_active_url(chosen)
+                logger.info("Tiled: CSM names {} for {} ({})", chosen, bind, found.scope)
+                return chosen
+            if found is not None:
+                logger.info(
+                    "Tiled: CSM's facility-wide {} does not override the configured {}",
+                    found.url,
+                    explicit,
+                )
+        except Exception as e:  # discovery must never fail a login
+            logger.warning("Tiled discovery failed; using the configured URL: {}", e)
+        return configured
+
+    def _mint_keys(self, urls: dict[str, str], bearer_token: str, lifetime, note: str) -> None:
+        """Mint and cache one session key per service, logging failures.
+
+        Args:
+            urls: Service id -> its API root.
+            bearer_token: The Keycloak bearer from this login.
+            lifetime: Key lifetime in seconds.
+            note: The note recorded with each key.
+        """
         for service, url in urls.items():
             scopes = self._SERVICE_SCOPES.get(service)
             if scopes is None:
@@ -396,17 +480,6 @@ class SessionManager(QObject):
                 self._service_key_urls[service] = url
                 self._leased_services.discard(service)
             logger.info("session key cached for service={}", service)
-
-        # Bearer + refresh + id_token are no longer used by any consumer
-        # (auth-v2). Preserve id_token for KeycloakAuthProvider.logout, then
-        # discard the rest. Storing on the manager (not Session) makes the
-        # invariant explicit: Session.token is None means "logged in via
-        # auth-v2".
-        if self._session is not None:
-            self._id_token_for_logout = self._session.id_token
-            self._session.token = None
-            self._session.refresh_token = None
-            self._session.id_token = None
 
     def revoke_unleased_service_keys(self) -> None:
         """Revoke this session's keys that no detached consumer holds.
@@ -570,6 +643,9 @@ class SessionManager(QObject):
             self._service_keys.clear()
             self._service_key_urls.clear()
             self._leased_services.clear()
+        from lightfall.services.tiled_discovery import set_active_url
+
+        set_active_url(None)  # the next login asks CSM again
         self._set_state(AuthState.UNAUTHENTICATED)
         self.user_changed.emit(ANONYMOUS_USER)
         logger.info("User '{}' logged out", old_user.username)

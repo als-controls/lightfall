@@ -7,7 +7,7 @@ for persisting bluesky documents to the Tiled data catalog.
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -68,7 +68,15 @@ def get_tiled_base_url() -> str:
 
     The returned value is the *server root*, e.g. "http://bcgtiled.dhcp.lbl.gov:8000".
     Callers that need the API root must append "/api/v1" themselves.
+
+    A Tiled server CSM named for this console at login (tiled_discovery) wins
+    over the preference for the rest of the session.
     """
+    from lightfall.services.tiled_discovery import active_url
+
+    discovered = active_url()
+    if discovered:
+        return discovered
     try:
         value = _load_tiled_url_pref()
     except Exception:
@@ -398,6 +406,20 @@ class TiledService(QObject):
                     "Waiting for authentication",
                 )
                 return
+
+        # The session key was minted against the server CSM named at login
+        # (tiled_discovery); connect to that same server, or the key is refused.
+        if self._config.auth_mode == TiledAuthMode.KEYCLOAK:
+            from lightfall.services.tiled_discovery import active_url
+
+            discovered = active_url()
+            if discovered and discovered != self._config.url.rstrip("/"):
+                logger.info(
+                    "Tiled: using the server CSM named for this console: {} (configured: {})",
+                    discovered,
+                    self._config.url,
+                )
+                self._config = replace(self._config, url=discovered)
 
         self._set_state(TiledConnectionState.CONNECTING, "Connecting to Tiled server...")
 
