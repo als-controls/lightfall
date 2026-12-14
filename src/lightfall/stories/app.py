@@ -29,17 +29,12 @@ _ISOLATION_ENV = {
     "OTEL_TRACES_EXPORTER": "none",
 }
 
-#: A story launched from inside a Claude Code session must not hand that session's state
-#: to its agents (task list, messaging socket, session id). Auth and provider choice stay.
-_KEEP_CLAUDE_ENV = {"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
-                    "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_GIT_BASH_PATH"}
-
-
 def _inherited_session_env() -> list[str]:
-    return [k for k in os.environ
-            if (k == "CLAUDECODE" or k.startswith(("CLAUDE_CODE_", "CLAUDE_PID", "CLAUDE_EFFORT",
-                                                    "CLAUDE_AGENT_SDK")))
-            and k not in _KEEP_CLAUDE_ENV]
+    # Shared with lightfall.eval: a story launched from inside a Claude Code session must
+    # not hand that session's state to its agents.
+    from lightfall.eval.environment import inherited_session_env
+
+    return inherited_session_env()
 
 
 class SimApp:

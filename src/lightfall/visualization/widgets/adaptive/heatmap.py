@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from lightfall.services.tiled_subscription import start_subscription
 from lightfall.utils.logging import log_time
 from lightfall.visualization.base_visualization import BaseVisualization
 from lightfall.visualization.widgets.adaptive.schema import is_tsuchinoko_stream
@@ -234,7 +235,19 @@ class AdaptiveHeatmapVisualization(ImageViewToolbarMixin, BaseVisualization):
     def set_field(self, field_name: str) -> None:
         self._field_name = field_name
 
-        if self._adaptive is None or field_name not in self._adaptive:
+        if self._adaptive is None:
+            return
+        # On a composite stream the membership test is an HTTP request, and
+        # this runs in the field combo's slot, so a Tiled error (e.g. a 401
+        # once the session key expires) must not escape. WARNING, not DEBUG:
+        # returning here keeps the previous field's image and fetches no
+        # frame, so nothing else would report the failure.
+        try:
+            present = field_name in self._adaptive
+        except Exception as exc:
+            logger.warning("AdaptiveHeatmap: cannot look up field '{}': {}", field_name, exc)
+            return
+        if not present:
             return
 
         # Count iterations from array shape
@@ -365,12 +378,12 @@ class AdaptiveHeatmapVisualization(ImageViewToolbarMixin, BaseVisualization):
 
             self._subscription = sub
 
-            # start_in_thread blocks until connected (or raises).
-            # Wrap in try so that connection errors during the initial
-            # handshake (e.g. server 500 on API-key creation) don't
-            # produce an unhandled traceback on the subscription thread.
+            # tiled's start_in_thread can block forever when the handshake
+            # is rejected (e.g. a 401 for an expired key, or a 500 on API-key
+            # creation); start_subscription returns once connected or raises
+            # (issue #80), so we fall back to panel-driven refresh.
             try:
-                sub.start_in_thread()
+                start_subscription(sub)
                 logger.debug("AdaptiveHeatmap: WebSocket subscription started")
             except Exception as exc:
                 logger.debug("AdaptiveHeatmap: subscription connect failed: {}", exc)
@@ -513,28 +526,33 @@ class AdaptiveHeatmapVisualization(ImageViewToolbarMixin, BaseVisualization):
         if self._adaptive is None or self._current_index < 0:
             self._target_scatter.clear()
             return
-        if "targets" not in self._adaptive:
-            self._target_scatter.clear()
-            return
 
         from lightfall.utils.threads import QThreadFuture
         from lightfall.utils.tiled_helpers import fetch_frame
 
         idx = self._current_index
-        targets_client = self._adaptive["targets"]
+        adaptive = self._adaptive
         # target_shape is recorded by tsuchinoko's TiledPublisher in the
         # data_keys metadata (parallels grid_shape for posterior arrays).
         # Falls back to (-1, 2) for legacy runs that stored raveled pairs.
         target_shape = self._target_logical_shape()
 
-        def do_fetch() -> np.ndarray:
-            return fetch_frame(targets_client, idx)
+        def do_fetch() -> np.ndarray | None:
+            # The key lookups are HTTP requests on a composite stream, so
+            # they run here too: a Tiled error lands in except_slot instead
+            # of escaping this sigTimeChanged slot on the GUI thread.
+            if "targets" not in adaptive:
+                return None
+            return fetch_frame(adaptive["targets"], idx)
 
-        def on_result(targets: np.ndarray) -> None:
+        def on_result(targets: np.ndarray | None) -> None:
             if idx != self._current_index:
                 return  # Stale
             try:
-                self._apply_target_scatter(targets, target_shape)
+                if targets is None:
+                    self._target_scatter.clear()
+                else:
+                    self._apply_target_scatter(targets, target_shape)
             except RuntimeError:
                 pass
 
@@ -544,6 +562,7 @@ class AdaptiveHeatmapVisualization(ImageViewToolbarMixin, BaseVisualization):
             except_slot=lambda e: logger.debug(
                 "Target overlay fetch failed: {}", e,
             ),
+            log_exceptions=False,
             register=False,
             name=f"targets-{idx}",
         )

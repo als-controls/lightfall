@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import time
@@ -44,7 +43,9 @@ def run_many(scenario_name: str, agent_args: list[str], seeds: list[str | None],
                "--out", str(out)]
         if seed is not None:
             cmd += ["--seed", seed]
-        env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+        from lightfall.eval.environment import clean_env
+
+        env = dict(clean_env(), QT_QPA_PLATFORM="offscreen")
         subprocess.run(cmd, env=env, check=False)
     if out.exists():
         for line in out.read_text(encoding="utf-8").splitlines():

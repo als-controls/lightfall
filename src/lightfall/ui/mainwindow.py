@@ -156,8 +156,15 @@ class LFMainWindow(QMainWindow):
         # View menu
         view_menu = menubar.addMenu("&View")
 
-        # Panels submenu
-        self._panels_menu = view_menu.addMenu("Panels")
+        # Panels submenu. Construct it from Python rather than with
+        # addMenu("Panels"): QAction.menu() makes the menu's wrapper a child
+        # of the action's wrapper, so code that walks the menu bar with
+        # throwaway action wrappers (the agent UI surface snapshot) would
+        # invalidate a C++-created menu's wrapper while the menu still exists
+        # (GlitchTip LIGHTFALL-N). A Python-constructed QMenu's wrapper stays
+        # valid until the C++ object is really destroyed.
+        self._panels_menu = QMenu("Panels", view_menu)
+        view_menu.addMenu(self._panels_menu)
         self._update_panels_menu()
 
         # Beamline menu
@@ -291,6 +298,8 @@ class LFMainWindow(QMainWindow):
         # Session signals (for panels menu updates)
         self._session_manager.state_changed.connect(self._on_auth_state_changed)
         self._session_manager.user_changed.connect(self._on_user_changed)
+        self._session_manager.service_key_expiring.connect(self._on_service_key_expiring)
+        self._session_manager.service_key_expired.connect(self._on_service_key_expired)
 
         # Theme signals
         self._theme_manager.theme_changed.connect(self._on_theme_changed)
@@ -786,6 +795,26 @@ class LFMainWindow(QMainWindow):
             return None
         return sync
 
+    @Slot(str, object)
+    def _on_service_key_expiring(self, service: str, expires_at: Any) -> None:
+        from lightfall.ui.toast import ToastManager
+
+        ToastManager.get_instance().warning(
+            "Session key expiring",
+            f"Your {_service_label(service)} access expires at "
+            f"{self._format_expiry(expires_at)}. Sign in again before then to keep it.",
+        )
+
+    @Slot(str, object)
+    def _on_service_key_expired(self, service: str, expires_at: Any) -> None:
+        from lightfall.ui.toast import ToastManager
+
+        ToastManager.get_instance().error(
+            "Session key expired",
+            f"Your {_service_label(service)} session key expired at "
+            f"{self._format_expiry(expires_at)}. Sign in to Lightfall again.",
+        )
+
     def _show_login_notification(self, user: Any) -> None:
         """Show toast with session expiry info.
 
@@ -1222,3 +1251,10 @@ class LFMainWindow(QMainWindow):
             data["statusbar"] = self._statusbar_manager.get_introspection_data()
 
         return data
+
+
+def _service_label(service: str) -> str:
+    """Human name for a session-key service id ("csm:https://host" -> "CSM (host)")."""
+    if service.startswith("csm:"):
+        return f"CSM ({service.partition('://')[2] or service[4:]})"
+    return {"tiled": "Tiled", "logbook": "Logbook"}.get(service, service)

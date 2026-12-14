@@ -176,6 +176,10 @@ def load_or_migrate(prefs: Any) -> list[BackendRow]:
     never to whoever happens to be logged in.
     """
     rows = load_rows(prefs.get)
+    if rows is None and getattr(prefs, "scopes_loading", False):
+        # Server rows may still arrive; migrated rows saved now would merge into them.
+        logger.debug("Device backend rows not loaded yet; waiting for scoped preferences")
+        return []
     if rows is None:
         rows = migrate_legacy(prefs.get)
         save_rows(prefs, rows, scope="local")

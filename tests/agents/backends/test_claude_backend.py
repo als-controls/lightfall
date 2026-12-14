@@ -294,3 +294,30 @@ def test_send_writes_the_prompt():
 
     asyncio.run(ClaudeCodeBackend(_C([])).send("hello"))
     assert sent == ["hello"]
+
+
+def test_subagent_calls_carry_ids_and_report_back():
+    from lightfall.agents.backend import SubagentResultEvent, ToolCallEvent
+
+    msgs = [
+        AssistantMessage(content=[ToolUseBlock(id="a1", name="Agent",
+                                               input={"subagent_type": "endstation-7011"})],
+                         model="m"),
+        AssistantMessage(content=[ToolUseBlock(id="t2", name="lightfall_read_device",
+                                               input={"name": "x"})],
+                         model="m", parent_tool_use_id="a1"),
+        UserMessage(content=[ToolResultBlock(tool_use_id="t2", content="0.0")],
+                    parent_tool_use_id="a1"),
+        UserMessage(content=[ToolResultBlock(tool_use_id="a1",
+                                             content=[{"type": "text", "text": "x is 0.0"}])]),
+        _result(),
+    ]
+    events = _collect(ClaudeCodeBackend(_Client(msgs)))
+    calls = [e for e in events if isinstance(e, ToolCallEvent)]
+    assert calls == [
+        ToolCallEvent("Agent", {"subagent_type": "endstation-7011"}, "a1", ""),
+        ToolCallEvent("lightfall_read_device", {"name": "x"}, "t2", "a1"),
+    ]
+    # Only the Agent call's result is a subagent report; the subagent's own tool result is not.
+    assert [e for e in events if isinstance(e, SubagentResultEvent)] == [
+        SubagentResultEvent("a1", "x is 0.0", False)]

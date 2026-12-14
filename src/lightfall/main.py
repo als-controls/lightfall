@@ -113,6 +113,7 @@ from lightfall.config import ConfigManager  # noqa: E402
 from lightfall.core import LFApplication  # noqa: E402
 from lightfall.devices import DeviceCatalog  # noqa: E402
 from lightfall.devices.backend_types import BackendTypeRegistry  # noqa: E402
+from lightfall.devices.backend_types.follow import follow_backend_rows  # noqa: E402
 from lightfall.devices.backend_types.rows import (  # noqa: E402
     build_context,
     load_or_migrate,
@@ -395,7 +396,14 @@ def _setup_devices() -> None:
             else:
                 logger.error("Failed to connect device catalog")
         elif not deferred:
-            logger.warning("No device backends enabled (Settings -> Devices)")
+            if prefs.scopes_loading:
+                logger.info("No device backends yet; waiting for scoped preferences to load")
+            else:
+                logger.warning("No device backends enabled (Settings -> Devices)")
+
+        # Rows can still change: scoped prefs finish loading, the scope chain
+        # switches, or a server-side edit arrives. Keep the catalog in step.
+        follow_backend_rows(prefs, catalog=catalog, initial_rows=rows)
 
 
 def _start_devices() -> None:

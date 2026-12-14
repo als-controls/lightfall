@@ -286,13 +286,14 @@ class _DescribedSchemaRunWriter(_UpstreamRunWriter):
 def _posix_resource_uri(doc: dict[str, Any]) -> str | None:
     r"""The ``file://`` URI for a legacy Resource whose path is POSIX, else ``None``.
 
-    Upstream ``RunNormalizer._convert_resource_to_stream_resource`` joins
-    ``root`` + ``resource_path`` and passes the result to
-    ``tiled.utils.ensure_uri``, which runs ``Path(path).absolute()``. On a
-    Windows acquisition host that turns the detector-side path ``/data/x.h5``
-    into ``file://localhost/C:\data\x.h5``, ignoring the document's
-    ``path_semantics``, and the Tiled server rejects the registration (403:
-    "not configured to read from the location of this data").
+    Upstream ``RunNormalizer._convert_resource_to_stream_resource`` builds the
+    URI with the client's native ``Path``, ignoring the document's
+    ``path_semantics``. On a Windows acquisition host the detector-side path
+    ``/data/x.h5`` becomes ``file://localhost/C:\data\x.h5`` (older
+    bluesky-tiled-plugins, via ``tiled.utils.ensure_uri``) or
+    ``file://localhost/data\x.h5`` (2.x, ``Path.joinpath``), and the Tiled
+    server rejects the registration (403: "not configured to read from the
+    location of this data").
 
     Returns the URI that ``ensure_uri`` would produce on a POSIX host
     (``file://localhost/data/x.h5``), preserving a trailing ``/`` (the

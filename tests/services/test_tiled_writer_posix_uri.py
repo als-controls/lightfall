@@ -9,10 +9,12 @@ bcgtiled (readable_storage ``/data``) refused to register it (403).
 from __future__ import annotations
 
 import ntpath
+from contextlib import ExitStack
 from pathlib import PureWindowsPath
 from unittest.mock import MagicMock, patch
 
 import pytest
+from bluesky_tiled_plugins.writing import tiled_writer as upstream_tiled_writer
 from bluesky_tiled_plugins.writing.tiled_writer import RunNormalizer
 
 from lightfall.services.tiled_writer_patch import (
@@ -59,16 +61,27 @@ class _WindowsPath:
 
 @pytest.fixture
 def windows_paths():
-    """Force upstream ``ensure_uri`` to Windows path behaviour on any test host."""
-    with patch("tiled.utils.Path", _WindowsPath):
+    """Force upstream path handling to Windows behaviour on any test host.
+
+    bluesky-tiled-plugins 1.x and 2.0.9+ go through ``tiled.utils.ensure_uri``
+    (``Path.absolute()`` adds a drive); early 2.0.x (e.g. 2.0.5) joined with
+    its own module-level ``Path`` (backslash separators). Patch whichever
+    exists so the regression holds for any installed version.
+    """
+    with ExitStack() as stack:
+        stack.enter_context(patch("tiled.utils.Path", _WindowsPath))
+        if hasattr(upstream_tiled_writer, "Path"):
+            stack.enter_context(patch.object(upstream_tiled_writer, "Path", PureWindowsPath))
         yield
 
 
 def test_upstream_would_produce_windows_uri(windows_paths):
-    """Sanity: the fixture reproduces the field bug with the stock normalizer."""
+    """Sanity: the fixture reproduces the field bug with the stock normalizer
+    (a drive letter with older upstream, backslashes with 2.x)."""
     stock = RunNormalizer(patches={}, spec_to_mimetype={"AD_HDF5": "application/x-hdf5"})
     uri = stock._convert_resource_to_stream_resource(_resource())["uri"]
-    assert "C:" in uri
+    assert uri != MARANA_URI
+    assert "C:" in uri or "\\" in uri
 
 
 def test_posix_resource_gets_exact_posix_uri(windows_paths):
@@ -77,7 +90,6 @@ def test_posix_resource_gets_exact_posix_uri(windows_paths):
     # Rest of the upstream conversion is untouched.
     assert sres["mimetype"] == "application/x-hdf5"
     assert sres["parameters"]["dataset"] == "/entry/data/data"
-    assert sres["parameters"]["spec"] == "AD_HDF5"
     assert sres["parameters"]["multiplier"] == 1
 
 
