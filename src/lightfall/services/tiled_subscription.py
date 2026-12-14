@@ -6,7 +6,10 @@ timeout. When the handshake is rejected (an expired key's 401, a 500 from a
 node that can't stream), tiled raises an error it neither retries nor catches,
 the subscription thread dies, and the caller waits forever. When the error is
 one it does retry, it keeps reconnecting, and the caller waits just as long.
-Callers on the GUI thread freeze the UI (issue #80).
+Callers on the GUI thread freeze the UI (issue #80). tiled 0.2.24 fixed the
+first case upstream (start_in_thread now re-raises the thread's error, and
+:func:`start_subscription` passes it through); the retried case still waits
+indefinitely.
 
 :func:`start_subscription` makes ``start_in_thread`` return or raise. It runs
 the call on a helper thread and waits until it returns, the subscription's own

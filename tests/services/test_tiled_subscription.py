@@ -116,7 +116,13 @@ def test_subscription_without_tiled_internals_still_works():
 
 
 def test_real_tiled_subscription_with_rejected_handshake(monkeypatch):
-    """Against tiled's own Subscription class: a non-retried connect error."""
+    """Against tiled's own Subscription class: a non-retried connect error.
+
+    tiled<0.2.24 hangs in start_in_thread, so start_subscription raises
+    SubscriptionStartError when the thread dies; tiled>=0.2.24 re-raises the
+    connect error itself, which start_subscription passes through. Either
+    way the call must fail fast instead of hanging.
+    """
     stream = pytest.importorskip("tiled.client.stream")
 
     class _Ctx:
@@ -139,6 +145,6 @@ def test_real_tiled_subscription_with_rejected_handshake(monkeypatch):
     sub._websocket = _RejectingWebsocket()
 
     t0 = time.monotonic()
-    with pytest.raises(SubscriptionStartError):
+    with pytest.raises((SubscriptionStartError, ValueError)):
         start_subscription(sub, timeout=10)
     assert time.monotonic() - t0 < 2
