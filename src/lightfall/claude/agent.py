@@ -837,6 +837,18 @@ class QtClaudeAgent(QObject):
             return self._worker.is_processing or not self._worker._query_queue.empty()
         return False
 
+    def can_steer(self) -> bool:
+        """True when a prompt sent during a running turn joins that turn.
+
+        Session-stream backends (Claude Code) take a new message at the next step of
+        the turn in progress. Turn-based backends (agy) would only run it afterwards.
+        """
+        worker = self._worker
+        return bool(
+            worker is not None and worker.isRunning()
+            and getattr(worker, "_session_mode", False)
+        )
+
     def cancel(self) -> bool:
         """
         Cancel the current query if one is running.

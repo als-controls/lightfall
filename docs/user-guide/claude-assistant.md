@@ -27,6 +27,13 @@ Open the **Assistant** panel from the sidebar (lower section). Type
 in the input field and press Enter to send (Shift+Enter inserts a newline).
 The broom button clears the conversation and starts fresh.
 
+You can keep typing while the assistant works. **Enter** sends the message into
+the turn that is running: the assistant reads it at its next step (after the
+tool call in progress) and adjusts, and the chat shows it as *You · steering*.
+**Ctrl+Enter** holds the message in the queue strip above the input and sends
+it when the turn ends. **Cancel** stops the turn. With the agy backend a
+message cannot join a running turn, so Enter queues it as well.
+
 The history button in the panel's title bar lists recent sessions; pick one to
 resume it. **Browse all sessions…** opens a dialog where you can search past
 sessions by title or first prompt, read a session's transcript, and resume it.
