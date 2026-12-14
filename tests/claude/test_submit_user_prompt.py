@@ -430,7 +430,7 @@ def test_unprompted_turn_shows_busy_and_says_why(w):
     chat is idle must show as busy, then settle back on completion."""
     w.agent.busy = True
     w.agent.turn_started.emit(True)
-    assert w._is_busy and not w.input_field.isEnabled()
+    assert w._is_busy and w.input_field.isEnabled()  # live, so the user can steer
     assert len(_system_lines(w)) == 1
     w.agent.complete()
     assert not w._is_busy and w.input_field.isEnabled()

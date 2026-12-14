@@ -93,6 +93,7 @@ class _ChatInput(QPlainTextEdit):
     """
 
     submit_requested = Signal()
+    queue_requested = Signal()  # Ctrl+Enter: hold the message until the turn ends
 
     _MAX_LINES = 6
 
@@ -167,6 +168,8 @@ class _ChatInput(QPlainTextEdit):
             if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                 # Shift+Enter: insert a newline.
                 super().keyPressEvent(event)
+            elif event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.queue_requested.emit()
             else:
                 self.submit_requested.emit()
             return
@@ -442,6 +445,7 @@ class ClaudeAssistantWidget(QWidget):
             f"Hi {self.speaker_name}, Tell me about Lightfall...  (Shift+Enter for a new line)"
         )
         self.input_field.submit_requested.connect(self._send_query)
+        self.input_field.queue_requested.connect(self._queue_query)
         input_layout.addWidget(self.input_field)
 
         self.send_button = QPushButton(qta.icon("mdi6.send"), "Send")
@@ -577,19 +581,60 @@ class ClaudeAssistantWidget(QWidget):
 
     @Slot()
     def _send_query(self) -> None:
-        """Send the text typed in the input field."""
+        """Send the text typed in the input field.
+
+        While a turn is running the message steers it: the agent takes it in at
+        its next step. A backend that cannot do that gets it after the turn.
+        """
         prompt = self.input_field.toPlainText().strip()
 
         if not prompt:
             return
 
-        if self.agent.is_busy():
-            self._append_system_message("Please wait for the current query to complete...")
+        if self._is_busy or self.agent.is_busy():
+            self.input_field.clear()
+            if self._can_steer():
+                self._send_steering(prompt)
+            else:
+                self._queue_prompt(prompt)
+                self.placeholder_flash(
+                    f"Queued: {self.speaker_name} gets it when this turn ends", 2500
+                )
             return
 
         # Clear input
         self.input_field.clear()
         self._send_prompt(prompt)
+
+    @Slot()
+    def _queue_query(self) -> None:
+        """Ctrl+Enter: hold the typed text until the running turn ends."""
+        if not (self._is_busy or self.agent.is_busy()):
+            self._send_query()
+            return
+        prompt = self.input_field.toPlainText().strip()
+        if not prompt:
+            return
+        self.input_field.clear()
+        self._queue_prompt(prompt)
+
+    def _can_steer(self) -> bool:
+        """The backend takes a message into the turn that is running."""
+        can = getattr(self.agent, "can_steer", None)
+        return bool(can()) if callable(can) else False
+
+    def _send_steering(self, prompt: str) -> None:
+        """Send ``prompt`` into the running turn and show it in the chat."""
+        self._append_user_message(prompt, label="You · steering")
+        logger.debug("Assistant: steering message sent mid-turn")
+        self.agent.query_sync(prompt)
+
+    def _queue_prompt(self, prompt: str) -> None:
+        """Hold ``prompt`` in the queue strip; it goes when the session is idle."""
+        if self.voice_queue is None:  # no queue to hold it: send it now
+            self._send_steering(prompt)
+            return
+        self.voice_queue.push(prompt)
 
     def _send_prompt(self, prompt: str) -> None:
         """Show ``prompt`` as a user message and start a turn with it."""
@@ -607,7 +652,7 @@ class ClaudeAssistantWidget(QWidget):
     def _cancel_query(self) -> None:
         """Cancel the current query."""
         if self.agent.cancel():
-            self._set_busy_state(True, "Cancelling...")
+            self._set_busy_state(True, "Cancelling...", accept_input=False)
             self.send_button.setEnabled(False)  # Disable while cancelling
         else:
             self._append_system_message("No query to cancel")
@@ -1134,19 +1179,27 @@ class ClaudeAssistantWidget(QWidget):
         prefs_dialog.PreferencesDialog(self.window(), initial_page="claude").exec()
         self._check_sign_in(refresh=True)
 
-    def _set_busy_state(self, busy: bool, status_text: str = "") -> None:
+    def _set_busy_state(self, busy: bool, status_text: str = "", *,
+                        accept_input: bool = True) -> None:
         """Set the busy state of the widget.
 
         Args:
             busy: True if a query is in progress.
             status_text: Text to show in the input field placeholder.
+            accept_input: While busy, keep the input live so the user can steer
+                the turn (Enter) or queue a message (Ctrl+Enter). False while a
+                cancel settles.
         """
         self._is_busy = busy
 
         if busy:
-            # Disable input, show status as placeholder
-            self.input_field.setEnabled(False)
-            self.input_field.setPlaceholderText(status_text or "Processing...")
+            # Show status as placeholder; the input stays live for steering
+            status = status_text or "Processing..."
+            self.input_field.setEnabled(accept_input)
+            self.input_field.setPlaceholderText(
+                f"{status}  Enter adds a message now, Ctrl+Enter after this turn"
+                if accept_input else status
+            )
             self.send_button.setIcon(qta.icon("mdi6.stop"))
             self.send_button.setText("Cancel")
             self.send_button.setEnabled(True)
@@ -1660,13 +1713,13 @@ class ClaudeAssistantWidget(QWidget):
         if not self._verbose_visible:
             widget.hide()
 
-    def _append_user_message(self, message: str) -> None:
+    def _append_user_message(self, message: str, label: str = "You") -> None:
         """Append user message to chat display."""
         colors = self._get_theme_colors()
         card = self._create_card(
             self._escape_html(message),
             accent=colors["user"],
-            label="You",
+            label=label,
             label_color=colors["user"],
         )
         self._add_widget(card)
