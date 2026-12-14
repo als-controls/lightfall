@@ -35,6 +35,7 @@ from lightfall.agents.backend import (
     PartialThinkingEvent,
     PromptAcceptedEvent,
     SessionIdEvent,
+    SubagentResultEvent,
     TaskFinishedEvent,
     TaskProgressEvent,
     TaskStartedEvent,
@@ -71,6 +72,10 @@ class AgentWorker(QThread):
     message_received = Signal(str)
     thinking_received = Signal(str)
     tool_called = Signal(str, dict)
+    #: name, input, tool_use_id, parent_tool_use_id ("" unless a subagent made the call)
+    tool_call_detail = Signal(str, dict, str, str)
+    #: tool_use_id of the Agent/Task call, the subagent's report, is_error
+    subagent_result = Signal(str, str, bool)
     tool_result = Signal(str, dict)
     error_occurred = Signal(str)
     query_completed = Signal()
@@ -432,6 +437,9 @@ class AgentWorker(QThread):
             self.thinking_received.emit(ev.text)
         elif isinstance(ev, ToolCallEvent):
             self.tool_called.emit(ev.name, ev.input)
+            self.tool_call_detail.emit(ev.name, ev.input, ev.tool_use_id, ev.parent_tool_use_id)
+        elif isinstance(ev, SubagentResultEvent):
+            self.subagent_result.emit(ev.tool_use_id, ev.text, ev.is_error)
         elif isinstance(ev, ToolResultEvent):
             self.tool_result.emit(ev.tool_use_id, ev.payload)
         elif isinstance(ev, PartialStartedEvent):

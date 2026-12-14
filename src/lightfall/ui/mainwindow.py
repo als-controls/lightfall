@@ -156,8 +156,15 @@ class LFMainWindow(QMainWindow):
         # View menu
         view_menu = menubar.addMenu("&View")
 
-        # Panels submenu
-        self._panels_menu = view_menu.addMenu("Panels")
+        # Panels submenu. Construct it from Python rather than with
+        # addMenu("Panels"): QAction.menu() makes the menu's wrapper a child
+        # of the action's wrapper, so code that walks the menu bar with
+        # throwaway action wrappers (the agent UI surface snapshot) would
+        # invalidate a C++-created menu's wrapper while the menu still exists
+        # (GlitchTip LIGHTFALL-N). A Python-constructed QMenu's wrapper stays
+        # valid until the C++ object is really destroyed.
+        self._panels_menu = QMenu("Panels", view_menu)
+        view_menu.addMenu(self._panels_menu)
         self._update_panels_menu()
 
         # Beamline menu

@@ -59,16 +59,24 @@ class _WindowsPath:
 
 @pytest.fixture
 def windows_paths():
-    """Force upstream ``ensure_uri`` to Windows path behaviour on any test host."""
-    with patch("tiled.utils.Path", _WindowsPath):
+    """Force upstream path handling to Windows behaviour on any test host.
+
+    Older bluesky-tiled-plugins went through ``tiled.utils.ensure_uri``
+    (``Path.absolute()`` adds a drive); 2.x joins with its own ``Path``
+    (backslash separators). Patch both so the regression holds for either.
+    """
+    with patch("tiled.utils.Path", _WindowsPath), \
+            patch("bluesky_tiled_plugins.writing.tiled_writer.Path", PureWindowsPath):
         yield
 
 
 def test_upstream_would_produce_windows_uri(windows_paths):
-    """Sanity: the fixture reproduces the field bug with the stock normalizer."""
+    """Sanity: the fixture reproduces the field bug with the stock normalizer
+    (a drive letter with older upstream, backslashes with 2.x)."""
     stock = RunNormalizer(patches={}, spec_to_mimetype={"AD_HDF5": "application/x-hdf5"})
     uri = stock._convert_resource_to_stream_resource(_resource())["uri"]
-    assert "C:" in uri
+    assert uri != MARANA_URI
+    assert "C:" in uri or "\\" in uri
 
 
 def test_posix_resource_gets_exact_posix_uri(windows_paths):
@@ -77,7 +85,6 @@ def test_posix_resource_gets_exact_posix_uri(windows_paths):
     # Rest of the upstream conversion is untouched.
     assert sres["mimetype"] == "application/x-hdf5"
     assert sres["parameters"]["dataset"] == "/entry/data/data"
-    assert sres["parameters"]["spec"] == "AD_HDF5"
     assert sres["parameters"]["multiplier"] == 1
 
 

@@ -191,8 +191,16 @@ Event kinds in the trace include:
 - `run_start` and `run_stop`;
 - `device_change`;
 - `actor_tool` and `assistant_tool` (named by the tool);
+- `assistant_subagent_result` (what a subagent reported back);
 - `toast`;
 - `dialog_opened` and `dialog_closed`.
+
+A subagent the assistant starts with the Agent (Task) tool counts as the assistant. Its tool
+calls are `assistant_tool` events with `via` set to the subagent type, so a check such as
+`never: {assistant_tool: lightfall_ipython_execute}` covers them too. Permissions apply to
+subagents as to the assistant (the engine guard refuses agent-sourced plans for guests),
+so evals allow subagents rather than forbid them. Agents started through the bus
+(`launch_agent`) run as separate sessions and are not in the trace.
 
 ## The agents
 

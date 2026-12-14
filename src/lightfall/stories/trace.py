@@ -3,8 +3,13 @@ devices did, in order. Streamed to ``trace.jsonl``; read by checks and the verif
 
 Event kinds:
     actor_tool / actor_result / actor_text, assistant_tool / assistant_result /
-    assistant_text, operator, question, run_start / run_stop, device_change, toast,
-    dialog_opened / dialog_closed, note
+    assistant_text, assistant_subagent_result, operator, question, run_start / run_stop,
+    device_change, toast, dialog_opened / dialog_closed, note
+
+A subagent the assistant starts (the Agent/Task tool) is part of the assistant: its tool
+calls are ``assistant_tool`` events with ``via`` set to the subagent, so checks such as
+``never: assistant_tool:...`` cover it, and its report back is
+``assistant_subagent_result``.
 """
 
 from __future__ import annotations
@@ -110,13 +115,30 @@ def attach_engine(trace: Trace):
     return detach
 
 
+SUBAGENT_TEXT_MAX = 4000
+
+
 def attach_agent(trace: Trace, agent: Any, role: str) -> None:
     """Record an agent's tool calls, results and final texts as ``<role>_*`` events."""
     pending: list[str] = []
+    subagents: dict[str, str] = {}  # Agent/Task call id -> label
 
     def on_tool(name: str, tool_input: dict) -> None:
+        on_tool_detail(name, tool_input, "", "")
+
+    def on_tool_detail(name: str, tool_input: dict, call_id: str, parent: str) -> None:
         pending.append(name)
-        trace.add(f"{role}_tool", tool=name.split("__")[-1], full_name=name, input=tool_input)
+        extra = {}
+        if parent:
+            extra["via"] = subagents.get(parent, "subagent")
+        if name in ("Agent", "Task") and call_id and isinstance(tool_input, dict):
+            subagents[call_id] = str(tool_input.get("subagent_type") or "general-purpose")
+        trace.add(f"{role}_tool", tool=name.split("__")[-1], full_name=name, input=tool_input,
+                  **extra)
+
+    def on_subagent_result(call_id: str, text: str, is_error: bool) -> None:
+        trace.add(f"{role}_subagent_result", subagent=subagents.get(call_id, "subagent"),
+                  text=text[:SUBAGENT_TEXT_MAX], is_error=is_error)
 
     def on_result(_id: str, payload: dict) -> None:
         name = pending.pop(0) if pending else "?"
@@ -134,7 +156,12 @@ def attach_agent(trace: Trace, agent: Any, role: str) -> None:
         if info.get("text"):
             trace.add(f"{role}_text", text=str(info["text"]))
 
-    agent.tool_called.connect(on_tool)
+    if hasattr(agent, "tool_call_detail"):
+        agent.tool_call_detail.connect(on_tool_detail)
+    else:
+        agent.tool_called.connect(on_tool)
+    if hasattr(agent, "subagent_result"):
+        agent.subagent_result.connect(on_subagent_result)
     agent.tool_result.connect(on_result)    # agy backend; not emitted by Claude Code
     agent.message_received.connect(on_text)  # agy backend; not emitted by Claude Code
     agent.result_received.connect(on_turn)
