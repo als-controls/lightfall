@@ -34,6 +34,24 @@ tool call in progress) and adjusts, and the chat shows it as *You · steering*.
 it when the turn ends. **Cancel** stops the turn. With the agy backend a
 message cannot join a running turn, so Enter queues it as well.
 
+### Stopping
+
+While the assistant works there are three ways to stop it:
+
+- **Cancel** stops the assistant's turn. A plan already running in the
+  RunEngine keeps running.
+- **Stop after this step** (the step-over button left of Cancel) lets the
+  action in progress finish and starts nothing new. Every further tool call in
+  the turn is refused, and the assistant reports what it did and what remains.
+  A running plan is asked to pause at its next checkpoint (Bluesky's deferred
+  pause), so the current move or scan point completes. When the turn ends, a
+  *Plan paused* card offers **Resume plan** and **Abort plan**.
+- **Stop now and abort the plan** (same menu) aborts the plan in the RunEngine
+  and cancels the turn. It aborts whatever plan is running, including one you
+  started yourself. With no plan running it reads **Stop now** and only cancels.
+
+Sending the assistant a new message lifts *Stop after this step*.
+
 The history button in the panel's title bar lists recent sessions; pick one to
 resume it. **Browse all sessions…** opens a dialog where you can search past
 sessions by title or first prompt, read a session's transcript, and resume it.

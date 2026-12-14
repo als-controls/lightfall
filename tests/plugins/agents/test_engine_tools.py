@@ -573,3 +573,35 @@ def test_blocking_sync_false_without_writer_or_tiled(monkeypatch):
 
     _fake_service(monkeypatch, _Svc())
     assert _REAL_SYNC("u1", 1.0) is False
+
+
+def test_wait_returns_when_the_plan_pauses(monkeypatch):
+    """A paused plan never reaches IDLE on its own: report it instead of timing out."""
+    script = (
+        [EngineState.RUNNING, EngineState.RUNNING]
+        + [EngineState.RUNNING, EngineState.RUNNING]
+        + [EngineState.PAUSED, EngineState.PAUSED]
+    )
+    _patch_engine(monkeypatch, _FakeEngine(script))
+    _patch_last_run(monkeypatch, None)
+
+    result = asyncio.run(
+        et._wait_for_idle_payload(
+            timeout_seconds=5.0, poll_interval_seconds=0.02, include_last_run=True,
+        )
+    )
+
+    assert result["reached_idle"] is False
+    assert result["status"] == "paused" and result["state"] == "PAUSED"
+    assert "paused" in result["reason"] and "Do not resume" in result["reason"]
+    assert result["elapsed_seconds"] < 2.0
+    assert result["last_run"] is None
+
+
+def test_wait_returns_at_once_when_already_paused(monkeypatch):
+    _patch_engine(monkeypatch, _FakeEngine([EngineState.PAUSED]))
+    _patch_last_run(monkeypatch, None)
+    result = asyncio.run(
+        et._wait_for_idle_payload(timeout_seconds=5.0, poll_interval_seconds=0.02)
+    )
+    assert result["status"] == "paused" and result["elapsed_seconds"] < 1.0

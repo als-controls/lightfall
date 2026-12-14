@@ -571,6 +571,10 @@ class QtClaudeAgent(QObject):
         self._model = model
         self._effort = effort
         self._resume_session_id = resume
+        # "Stop after this step" holds for one turn only.
+        self.query_completed.connect(self._clear_stop_after_step)
+        self.query_cancelled.connect(self._clear_stop_after_step)
+        self.error_occurred.connect(self._clear_stop_after_step)
         self._current_session_id: str | None = None
         self._project_cwd = project_cwd
 
@@ -777,6 +781,9 @@ class QtClaudeAgent(QObject):
             )
             return
 
+        # A new message from the user lifts an earlier "stop after this step".
+        self._clear_stop_after_step()
+
         # Send query to worker (non-blocking)
         self._worker.send_query(prompt)
 
@@ -836,6 +843,31 @@ class QtClaudeAgent(QObject):
             # Check both: items in queue OR actively processing
             return self._worker.is_processing or not self._worker._query_queue.empty()
         return False
+
+    def request_stop_after_step(self) -> bool:
+        """Let the running tool call finish and refuse any further one this turn.
+
+        The agent is told why, so it ends the turn with a short report. Lifted
+        when the turn ends or the user sends another message. Returns False
+        when there is no permission manager to enforce it.
+        """
+        manager = self.permission_manager
+        if manager is None:
+            return False
+        manager.request_stop_after_step()
+        # The refusal alone works, but an agent may distrust a tool error that
+        # tells it to stop; where a message can join the turn, say it as the
+        # operator too. Sent straight to the worker: query_sync would lift the stop.
+        if self.can_steer():
+            from lightfall.claude.permission_manager import STOP_AFTER_STEP_NOTE
+
+            self._worker.send_query(STOP_AFTER_STEP_NOTE)
+        return True
+
+    def _clear_stop_after_step(self, *_args) -> None:
+        manager = self.permission_manager
+        if manager is not None:
+            manager.clear_stop_after_step()
 
     def can_steer(self) -> bool:
         """True when a prompt sent during a running turn joins that turn.
