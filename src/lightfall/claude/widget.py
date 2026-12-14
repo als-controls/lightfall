@@ -228,6 +228,8 @@ class ClaudeAssistantWidget(QWidget):
     _auth_generation = 0
     # Built in __init__; None only for widgets assembled without it (tests).
     voice_queue: VoiceQueue | None = None
+    #: "Stop after this step" was pressed and the turn has not ended yet.
+    _soft_stop_requested = False
     _turn_errored = False
 
     @property
@@ -453,6 +455,23 @@ class ClaudeAssistantWidget(QWidget):
         input_layout.addWidget(self.send_button)
 
         from PySide6.QtWidgets import QMenu, QToolButton
+
+        # Other ways to stop, next to Cancel; shown only while a turn runs.
+        self.stop_menu_button = QToolButton()
+        self.stop_menu_button.setIcon(qta.icon("mdi6.debug-step-over"))
+        self.stop_menu_button.setFixedWidth(32)
+        self.stop_menu_button.setToolTip("Stop after this step, or stop now and abort the plan")
+        self.stop_menu_button.setAccessibleName("More ways to stop")
+        self.stop_menu_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._stop_menu = QMenu(self.stop_menu_button)
+        self._stop_menu.setToolTipsVisible(True)
+        self._stop_menu.aboutToShow.connect(self._build_stop_menu)
+        self.stop_menu_button.setMenu(self._stop_menu)
+        self.stop_menu_button.hide()
+        # Left of Send/Cancel, so accessories keep their place right after it.
+        input_layout.insertWidget(input_layout.indexOf(self.send_button), self.stop_menu_button)
+
         self.tune_button = QToolButton()
         self.tune_button.setIcon(qta.icon("mdi6.tune-variant"))
         self.tune_button.setFixedWidth(32)
@@ -656,6 +675,143 @@ class ClaudeAssistantWidget(QWidget):
             self.send_button.setEnabled(False)  # Disable while cancelling
         else:
             self._append_system_message("No query to cancel")
+
+    # --- Stop after this step / stop now ---
+
+    @staticmethod
+    def _engine():
+        """The acquisition engine if one exists (never creates one)."""
+        try:
+            from lightfall.acquire.engine import peek_engine
+
+            return peek_engine()
+        except Exception:  # noqa: BLE001 - no engine is a normal state
+            return None
+
+    def _engine_state_name(self) -> str:
+        engine = self._engine()
+        try:
+            return engine.state_name.upper() if engine is not None else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _build_stop_menu(self) -> None:
+        menu = self._stop_menu
+        menu.clear()
+        soft = menu.addAction(qta.icon("mdi6.debug-step-over"), "Stop after this step")
+        soft.setToolTip(
+            "The action in progress finishes (a running plan pauses at its next "
+            "checkpoint); nothing new starts."
+        )
+        soft.setEnabled(not self._soft_stop_requested)
+        soft.triggered.connect(lambda _checked=False: self._stop_after_step())
+        plan_active = self._engine_state_name() in ("RUNNING", "PAUSED")
+        hard = menu.addAction(
+            qta.icon("mdi6.stop-circle-outline"),
+            "Stop now and abort the plan" if plan_active else "Stop now",
+        )
+        hard.setToolTip(
+            f"Stops {self.speaker_name} and aborts the plan in the RunEngine."
+            if plan_active else f"Stops {self.speaker_name} (no plan is running)."
+        )
+        hard.triggered.connect(lambda _checked=False: self._stop_now())
+
+    def _stop_after_step(self) -> None:
+        """Soft stop: the current action finishes, then the turn ends.
+
+        Refuses every further tool call this turn (the agent is told why and
+        reports), and asks a running plan to pause at its next checkpoint
+        (Bluesky's deferred pause), where it can be resumed or aborted.
+        """
+        if not self._is_busy or self._soft_stop_requested:
+            return
+        request = getattr(self.agent, "request_stop_after_step", None)
+        enforced = bool(request()) if callable(request) else False
+        pausing = False
+        engine = self._engine()
+        if engine is not None and self._engine_state_name() == "RUNNING":
+            try:
+                engine.pause(defer=True)
+                pausing = True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Assistant: deferred pause failed: {}", exc)
+        if not enforced and not pausing:
+            self._append_system_message(
+                "Stop after this step is not available for this session; use Cancel."
+            )
+            return
+        self._soft_stop_requested = True
+        self._append_system_message(
+            "Stopping after this step: the action in progress finishes and nothing new starts."
+            + (" The plan pauses at its next checkpoint." if pausing else "")
+        )
+        self.input_field.setPlaceholderText("Stopping after this step...")
+
+    def _stop_now(self) -> None:
+        """Hard stop: abort the plan in the RunEngine and cancel the turn."""
+        engine = self._engine()
+        if engine is not None and self._engine_state_name() in ("RUNNING", "PAUSED"):
+            try:
+                if engine.abort(reason="Stopped from the assistant panel"):
+                    self._append_system_message("Plan aborted")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Assistant: plan abort failed: {}", exc)
+                self._append_error_message(f"Could not abort the plan: {exc}")
+        self._soft_stop_requested = False
+        if self._is_busy:
+            self._cancel_query()
+
+    def _finish_soft_stop(self) -> None:
+        """The turn ended: if the soft stop left a plan paused, offer what next."""
+        if not self._soft_stop_requested:
+            return
+        self._soft_stop_requested = False
+        if self._engine_state_name() == "PAUSED":
+            self._append_paused_plan_card()
+
+    def _append_paused_plan_card(self) -> None:
+        colors = self._get_theme_colors()
+        card = self._create_card(
+            "The plan is paused at a checkpoint. Resume it to carry on from "
+            "there, or abort it.",
+            accent=colors["system"], label="Plan paused", label_color=colors["system"],
+        )
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 4, 0, 0)
+        row.setSpacing(8)
+        resume_btn = QPushButton("Resume plan")
+        abort_btn = QPushButton("Abort plan")
+        row.addWidget(resume_btn)
+        row.addWidget(abort_btn)
+        row.addStretch(1)
+        card.layout().addLayout(row)
+        body = self._find_body_label(card)
+
+        def settle(text: str) -> None:
+            resume_btn.setEnabled(False)
+            abort_btn.setEnabled(False)
+            if body is not None:
+                body.setText(text)
+
+        def act(resume: bool) -> None:
+            engine = self._engine()
+            if engine is None or self._engine_state_name() != "PAUSED":
+                settle("The plan is no longer paused.")
+                return
+            try:
+                if resume:
+                    engine.resume()
+                    settle("Plan resumed.")
+                else:
+                    engine.abort(reason="Aborted from the assistant panel after a pause")
+                    settle("Plan aborted.")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Assistant: paused-plan action failed: {}", exc)
+                settle(f"That did not work: {exc}")
+
+        resume_btn.clicked.connect(lambda: act(True))
+        abort_btn.clicked.connect(lambda: act(False))
+        self._add_widget(card)
 
     def _on_reset_conversation(self) -> None:
         """Reset the conversation — clear chat and start fresh."""
@@ -1203,6 +1359,7 @@ class ClaudeAssistantWidget(QWidget):
             self.send_button.setIcon(qta.icon("mdi6.stop"))
             self.send_button.setText("Cancel")
             self.send_button.setEnabled(True)
+            self.stop_menu_button.setVisible(accept_input)
             self.reset_button.setEnabled(False)
             self.tune_button.setEnabled(False)
         else:
@@ -1212,6 +1369,7 @@ class ClaudeAssistantWidget(QWidget):
             self.send_button.setIcon(qta.icon("mdi6.send"))
             self.send_button.setText("Send")
             self.send_button.setEnabled(True)
+            self.stop_menu_button.hide()
             self.reset_button.setEnabled(True)
             self.tune_button.setEnabled(True)
             self.input_field.setFocus()
@@ -1348,6 +1506,7 @@ class ClaudeAssistantWidget(QWidget):
             self.voice_queue.pause()
         self._append_error_message(error)
         self._set_busy_state(False)
+        self._finish_soft_stop()
 
     def _finalize_open_fragments(self, cancelled: bool) -> None:
         """Close what a turn left open: render streaming bubbles; on cancel, stop task cards.
@@ -1368,6 +1527,7 @@ class ClaudeAssistantWidget(QWidget):
         self._finalize_open_fragments(cancelled=False)
         self._withdraw_stale_cards()
         self._set_busy_state(False)
+        self._finish_soft_stop()
         # A turn that finished without error lifts a sticky error pause.
         if not self._turn_errored and self.voice_queue is not None:
             self.voice_queue.resume()
@@ -1401,6 +1561,7 @@ class ClaudeAssistantWidget(QWidget):
         self._append_system_message("Query cancelled")
         self._withdraw_stale_cards()
         self._set_busy_state(False)
+        self._finish_soft_stop()
         # Stop keeps the queue; the next prompt goes once the stop settles.
         self._drain_voice_queue()
 

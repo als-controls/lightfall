@@ -8,6 +8,22 @@ from PySide6.QtCore import QObject, QSettings, Signal
 
 from lightfall.agents.tooling import tool_id
 
+#: What the agent is told when a tool call is refused by "stop after this step".
+STOP_AFTER_STEP_MESSAGE = (
+    "The operator pressed 'Stop after this step'. The action that was running "
+    "was allowed to finish; do not start any further action or retry this one. "
+    "Briefly report what was done and what remains, then stop."
+)
+
+#: Sent to the agent as an operator message when the backend takes one mid-turn,
+#: so it hears the request from the user and not only from a refused tool call.
+STOP_AFTER_STEP_NOTE = (
+    "[Lightfall] The operator pressed 'Stop after this step' in the assistant "
+    "panel. Let the action in progress finish, do not start any further action, "
+    "and briefly report what was done and what remains. Further tool calls in "
+    "this turn are refused."
+)
+
 
 class PermissionManager(QObject):
     """
@@ -122,6 +138,7 @@ class PermissionManager(QObject):
         self._user_always_allowed: set[str] = set()
 
         # Pending permission requests
+        self._stop_after_step = False
         self._pending_requests: dict[str, asyncio.Event] = {}
         self._pending_loops: dict[str, asyncio.AbstractEventLoop] = {}
         self._responses: dict[str, tuple[bool, str]] = {}  # (allowed, message)
@@ -215,6 +232,34 @@ class PermissionManager(QObject):
 
     # --- Permission request handling ---
 
+    # --- Stop after this step ---
+
+    @property
+    def stop_after_step_requested(self) -> bool:
+        """True while the operator's "stop after this step" holds for the turn."""
+        return self._stop_after_step
+
+    def request_stop_after_step(self) -> None:
+        """Refuse every tool call from now until ``clear_stop_after_step``.
+
+        The call already running finishes; nothing new starts. Requests waiting
+        on an approval card are for calls that have not started, so they are
+        refused as well. Safe from any thread (a plain flag, read on the worker).
+        """
+        self._stop_after_step = True
+        for request_id in list(self._pending_requests.keys()):
+            self._responses[request_id] = (False, STOP_AFTER_STEP_MESSAGE)
+            loop = self._pending_loops.get(request_id)
+            event = self._pending_requests.get(request_id)
+            if loop and event:
+                try:
+                    loop.call_soon_threadsafe(event.set)
+                except RuntimeError:
+                    pass
+
+    def clear_stop_after_step(self) -> None:
+        self._stop_after_step = False
+
     def cancel_all_pending(self) -> None:
         """Cancel all pending permission requests.
 
@@ -262,6 +307,10 @@ class PermissionManager(QObject):
         Returns:
             Tuple of (allowed: bool, message: str)
         """
+        if self._stop_after_step:
+            self._record_permission(tool_name, False, "stop_after_step")
+            return (False, STOP_AFTER_STEP_MESSAGE)
+
         # Check auto-approval first
         if self.is_auto_approved(tool_name):
             return (True, "")

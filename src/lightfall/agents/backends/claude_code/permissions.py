@@ -41,6 +41,19 @@ def create_pre_tool_use_hook(
         tool_name = hook_input.get("tool_name", "")
         tool_input = hook_input.get("tool_input", {})
 
+        # "Stop after this step": nothing new starts, whatever the tool and
+        # whatever the approval mode (this hook sees every tool call).
+        if permission_manager.stop_after_step_requested:
+            from lightfall.claude.permission_manager import STOP_AFTER_STEP_MESSAGE
+
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": STOP_AFTER_STEP_MESSAGE,
+                }
+            }
+
         # AskUserQuestion needs to be handled in can_use_tool (which can
         # return updated_input with the user's answers); a hook can only
         # allow / deny / ask. Returning empty dict ("no decision") lets
@@ -144,6 +157,11 @@ def create_can_use_tool_callback(
         Returns:
             PermissionResult allowing or denying the tool use
         """
+        if permission_manager.stop_after_step_requested:
+            from lightfall.claude.permission_manager import STOP_AFTER_STEP_MESSAGE
+
+            return PermissionResultDeny(message=STOP_AFTER_STEP_MESSAGE)
+
         if tool_name == "AskUserQuestion":
             questions = (
                 tool_input.get("questions", [])
