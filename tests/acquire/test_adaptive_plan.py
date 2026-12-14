@@ -16,6 +16,22 @@ from lightfall.acquire.plans.adaptive import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _valid_tiled_session_key():
+    """adaptive_experiment refuses to start without a Tiled session key; give it one."""
+    from datetime import UTC, datetime, timedelta
+
+    from lightfall.auth.service_key import MintedKey
+    from lightfall.auth.session import SessionManager
+
+    SessionManager.reset()
+    SessionManager.get_instance()._service_keys["tiled"] = MintedKey(
+        secret="t" * 40, first_eight="tttttttt",
+        expires_at=datetime.now(UTC) + timedelta(days=7), scopes=("inherit",), note="test")
+    yield
+    SessionManager.reset()
+
+
 class TestAdaptivePlanState:
     def test_subclasses_plan_state(self, qtbot):
         from lightfall.acquire.plan_ui import PlanState
