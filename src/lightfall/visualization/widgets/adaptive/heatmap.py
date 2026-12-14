@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from lightfall.services.tiled_subscription import start_subscription
 from lightfall.utils.logging import log_time
 from lightfall.visualization.base_visualization import BaseVisualization
 from lightfall.visualization.widgets.adaptive.schema import is_tsuchinoko_stream
@@ -377,12 +378,12 @@ class AdaptiveHeatmapVisualization(ImageViewToolbarMixin, BaseVisualization):
 
             self._subscription = sub
 
-            # start_in_thread blocks until connected (or raises).
-            # Wrap in try so that connection errors during the initial
-            # handshake (e.g. server 500 on API-key creation) don't
-            # produce an unhandled traceback on the subscription thread.
+            # tiled's start_in_thread can block forever when the handshake
+            # is rejected (e.g. a 401 for an expired key, or a 500 on API-key
+            # creation); start_subscription returns once connected or raises
+            # (issue #80), so we fall back to panel-driven refresh.
             try:
-                sub.start_in_thread()
+                start_subscription(sub)
                 logger.debug("AdaptiveHeatmap: WebSocket subscription started")
             except Exception as exc:
                 logger.debug("AdaptiveHeatmap: subscription connect failed: {}", exc)
