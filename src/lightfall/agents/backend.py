@@ -254,6 +254,10 @@ class SessionConfig:
 class SessionInfo:
     session_id: str
     title: str
+    #: Seconds since the epoch of the last change; None when the store has no usable time.
+    last_modified: float | None = None
+    #: The first prompt (or the store's own preview), for searching; may be empty.
+    preview: str = ""
 
 
 @dataclass(frozen=True)
@@ -264,6 +268,6 @@ class TranscriptEntry:
 
 
 class SessionStore(Protocol):
-    def list_sessions(self, limit: int = 15) -> list[SessionInfo]: ...
+    def list_sessions(self, limit: int | None = 15) -> list[SessionInfo]: ...
 
     def load_transcript(self, session_id: str) -> list[TranscriptEntry]: ...

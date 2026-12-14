@@ -27,6 +27,10 @@ Open the **Assistant** panel from the sidebar (lower section). Type
 in the input field and press Enter to send (Shift+Enter inserts a newline).
 The broom button clears the conversation and starts fresh.
 
+The history button in the panel's title bar lists recent sessions; pick one to
+resume it. **Browse all sessions…** opens a dialog where you can search past
+sessions by title or first prompt, read a session's transcript, and resume it.
+
 > 🖼️ **Image placeholder** — *Screenshot: Assistant panel with a short conversation and the input field at the bottom*
 
 Things you can ask, with the simulated devices as examples:

@@ -293,6 +293,7 @@ class ClaudePanel(BasePanel):
         self._cockpit = CockpitState()
         self._cost_label: QLabel | None = None
         self._sessions_menu = None
+        self._session_cache = None
 
         # Title-bar toggle for thinking / tool-usage fragments (default hidden)
         self._verbose_action = None
@@ -776,21 +777,59 @@ class ClaudePanel(BasePanel):
         """Unregister the main session's bus endpoint, if registered."""
         unregister_bus_endpoint(self._claude_widget)
 
+    #: Sessions shown in the title-bar menu; the browser dialog shows the rest.
+    _SESSIONS_MENU_MAX = 15
+
+    def _session_list(self):
+        """The background-loaded session list (created on first use)."""
+        if self._session_cache is None:
+            from lightfall.ui.panels.claude.session_list import SessionListCache
+            self._session_cache = SessionListCache(self)
+            self._session_cache.changed.connect(self._on_session_list_changed)
+        return self._session_cache
+
     def _populate_sessions_menu(self) -> None:
-        from lightfall.agents.backends.select import backend_kind, make_session_store
-        from lightfall.claude.agent import lightfall_agent_cwd
+        """Fill the menu from the cached list and refresh that list in the background.
+
+        Listing reads every session file, so it never runs here on the GUI thread:
+        the menu opens at once with what is known and updates when the load ends.
+        """
+        cache = self._session_list()
+        self._fill_sessions_menu()
+        cache.refresh()
+
+    def _on_session_list_changed(self) -> None:
         menu = self._sessions_menu
+        if menu is not None and menu.isVisible():
+            self._fill_sessions_menu()
+
+    def _fill_sessions_menu(self) -> None:
+        menu = self._sessions_menu
+        cache = self._session_list()
         menu.clear()
-        infos = make_session_store(backend_kind(), lightfall_agent_cwd()).list_sessions(limit=15)
-        if not infos:
-            act = menu.addAction("No saved sessions")
-            act.setEnabled(False)
-            return
-        for info in infos:
+        infos = cache.sessions()
+        for info in infos[:self._SESSIONS_MENU_MAX]:
             act = menu.addAction(info.title)
             act.triggered.connect(
                 lambda _checked=False, s=info.session_id: self.restore_session(s)
             )
+        if not infos:
+            act = menu.addAction("No saved sessions" if cache.loaded else "Loading sessions…")
+            act.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction("Browse all sessions…").triggered.connect(
+            lambda _checked=False: self._open_session_browser()
+        )
+
+    def _open_session_browser(self) -> None:
+        """Search past sessions in a dialog; resume the one the user picks."""
+        from lightfall.ui.panels.claude.session_list import SessionBrowserDialog
+        dialog = SessionBrowserDialog(self._session_list(), self)
+        try:
+            if dialog.exec() and dialog.selected_session_id:
+                self.restore_session(dialog.selected_session_id)
+        finally:
+            dialog.deleteLater()
 
     def restore_session(self, session_id: str) -> None:
         """Rebuild the main agent resuming ``session_id`` and repaint its chat."""

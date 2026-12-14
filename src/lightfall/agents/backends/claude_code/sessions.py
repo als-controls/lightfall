@@ -7,10 +7,12 @@ from lightfall.agents.backend import SessionInfo, TranscriptEntry
 from lightfall.utils.logging import logger
 
 
-def _sdk_list_sessions(directory: str, limit: int) -> list[Any]:
+def _sdk_list_sessions(directory: str, limit: int | None) -> list[Any]:
     from claude_agent_sdk import list_sessions
 
-    return list_sessions(directory=directory, limit=limit)
+    # No worktree scan: it spawns ``git worktree list`` on every call (slow on some
+    # machines), and the agent's working directory is not a repository anyway.
+    return list_sessions(directory=directory, limit=limit, include_worktrees=False)
 
 
 def _sdk_get_session_messages(session_id: str, directory: str) -> list[Any]:
@@ -23,7 +25,7 @@ class ClaudeSessionStore:
     def __init__(self, directory: str) -> None:
         self._directory = directory
 
-    def list_sessions(self, limit: int = 15) -> list[SessionInfo]:
+    def list_sessions(self, limit: int | None = 15) -> list[SessionInfo]:
         try:
             infos = _sdk_list_sessions(self._directory, limit)
         except Exception as exc:  # noqa: BLE001
@@ -38,7 +40,12 @@ class ClaudeSessionStore:
                 or info.session_id[:8]
             )
             title = (title[:60] + "…") if len(title) > 60 else title
-            out.append(SessionInfo(info.session_id, title))
+            modified = getattr(info, "last_modified", None)  # milliseconds
+            out.append(SessionInfo(
+                info.session_id, title,
+                last_modified=modified / 1000 if isinstance(modified, (int, float)) else None,
+                preview=getattr(info, "first_prompt", None) or "",
+            ))
         return out
 
     def load_transcript(self, session_id: str) -> list[TranscriptEntry]:
