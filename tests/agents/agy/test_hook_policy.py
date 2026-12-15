@@ -188,7 +188,7 @@ def test_agy_builtin_tools_offer_invoke_subagent():
 
     assert BUILTIN_PERMISSION_IDS["invoke_subagent"] == "Task"
     assert "invoke_subagent" in AGY_BUILTIN_TOOLS
-    assert set(AGY_BUILTIN_TOOLS) == set(BUILTIN_PERMISSION_IDS)
+    assert set(AGY_BUILTIN_TOOLS) == set(BUILTIN_PERMISSION_IDS) - {"edit_file"}
 
 
 async def test_stop_after_step_refuses_everything():
@@ -202,3 +202,39 @@ async def test_stop_after_step_refuses_everything():
         r = await _decide(payload, pm, require_approval=approval)
         assert r == {"decision": "deny", "reason": STOP_AFTER_STEP_MESSAGE}
     assert pm.calls == []
+
+
+def test_operator_agent_lists_no_alias_of_another_tool():
+    """agy 1.5 refuses an agent listing both replace_file_content and edit_file."""
+    from lightfall.agents.backends.agy import home
+    from lightfall.agents.backends.agy.hook_policy import (
+        AGY_BUILTIN_TOOLS,
+        BUILTIN_PERMISSION_IDS,
+    )
+
+    assert "edit_file" not in AGY_BUILTIN_TOOLS and "replace_file_content" in AGY_BUILTIN_TOOLS
+    assert BUILTIN_PERMISSION_IDS["edit_file"] == "Edit"  # still gated if agy reports it
+    assert "edit_file" not in home._OPERATOR_FRONTMATTER
+
+
+def test_agy_caps_how_long_a_card_waits_for_the_user():
+    """agy drops a tool call after 3 minutes; a card must give up before that."""
+    import asyncio
+
+    from lightfall.agents.backend import SessionConfig
+    from lightfall.agents.backends.agy.backend import HUMAN_WAIT_LIMIT_S, AgyCliBackend
+    from lightfall.claude.permission_manager import PermissionManager
+
+    pm = PermissionManager()
+    assert pm.max_human_wait_s is None and pm._human_wait(300) == 300
+    cfg = SessionConfig(cwd=".", system_prompt="", tool_servers=[], external_servers={},
+                        allowed_tools=[], subagents=[], skills_dir=None)
+    AgyCliBackend(cfg, pm, True, agy="agy", project="p", location="l")
+    assert HUMAN_WAIT_LIMIT_S < 180 and pm._human_wait(300) == HUMAN_WAIT_LIMIT_S
+
+    pm.max_human_wait_s = 0.05
+    expired = []
+    pm.permission_expired.connect(expired.append)
+    assert asyncio.run(pm.request_work_approval({"title": "t"})) == (
+        False, "The user did not answer in time")
+    assert len(expired) == 1 and pm.active_grant is None

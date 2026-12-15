@@ -64,6 +64,10 @@ the console) is left running: *Stop after this step* does not pause it, the
 hard stop reads **Stop now**, and a third entry, **Stop now and abort the
 running plan**, is there if you do want it aborted too.
 
+With the agy backend, answer a work proposal or a question card within about
+two and a half minutes: agy abandons a tool call after three, so the card is
+withdrawn first and the assistant is told there was no answer in time.
+
 With the agy backend the stop is enforced the same way (every further tool
 call is refused), but agy cannot be sent a message mid-turn, so it learns of
 the stop from the refusal of its next tool call.

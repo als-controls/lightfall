@@ -167,6 +167,10 @@ class PermissionManager(QObject):
 
         # Pending permission requests
         self._stop_after_step = False
+        #: Longest a tool call may wait on the user (a proposal or question card),
+        #: for a backend that abandons a tool call sooner than the card would
+        #: expire (agy: 3 minutes). None = each card's own limit.
+        self.max_human_wait_s: float | None = None
         # Approved multi-step work (see lightfall.agents.work_grant). Checked on
         # the worker thread, ended from the GUI thread: guard with a lock.
         self._grant = None
@@ -482,6 +486,10 @@ class PermissionManager(QObject):
         except Exception as exc:  # noqa: BLE001
             return NotCovered(f"plan {plan_name} could not be previewed: {exc}")
 
+    def _human_wait(self, limit: float) -> float:
+        cap = self.max_human_wait_s
+        return limit if cap is None else min(limit, cap)
+
     async def request_work_approval(self, view: dict[str, Any]) -> tuple[bool, str]:
         """Show a work proposal card and wait for Approve / Decline.
 
@@ -494,7 +502,8 @@ class PermissionManager(QObject):
         self._pending_work_loops[request_id] = asyncio.get_running_loop()
         self.work_approval_requested.emit(request_id, view)
         try:
-            await asyncio.wait_for(event.wait(), timeout=self.WORK_APPROVAL_TIMEOUT_S)
+            await asyncio.wait_for(
+                event.wait(), timeout=self._human_wait(self.WORK_APPROVAL_TIMEOUT_S))
         except TimeoutError:
             self.permission_expired.emit(request_id)  # withdraw the card
             self._record_permission(self._PROPOSE_TOOL, False, "timed_out")
@@ -703,7 +712,7 @@ class PermissionManager(QObject):
         self.question_requested.emit(request_id, questions)
 
         try:
-            await asyncio.wait_for(event.wait(), timeout=300)
+            await asyncio.wait_for(event.wait(), timeout=self._human_wait(300))
         except TimeoutError:
             self._pending_questions.pop(request_id, None)
             self._pending_question_loops.pop(request_id, None)
