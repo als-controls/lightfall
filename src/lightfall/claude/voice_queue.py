@@ -224,7 +224,7 @@ class VoiceQueueStrip(QWidget):
             row.setProperty("prompt_id", prompt.id)
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
-            label = QLabel(prompt.text)
+            label = QLabel(_shown(prompt.text))
             label.setObjectName("voiceQueueItemLabel")
             label.setWordWrap(True)
             label.setTextFormat(Qt.TextFormat.PlainText)
@@ -258,3 +258,13 @@ class VoiceQueueStrip(QWidget):
             if w is not None:
                 rows.append(w)
         return rows
+
+
+def _shown(text: str) -> str:
+    """A queued prompt as the user wrote it, with attachments by name."""
+    from lightfall.agents.attachments import display_parts
+
+    typed, attached = display_parts(text)
+    if not attached:
+        return typed
+    return (typed + "  " if typed else "") + f"[attached: {', '.join(attached)}]"

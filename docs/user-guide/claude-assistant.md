@@ -87,6 +87,26 @@ The assistant sees the same application state you do — the panel registry,
 the device catalog, the plan registry, run history — so its answers are about
 *your* session, not generic Bluesky advice.
 
+### Adding things to a message
+
+The **+** button left of the input adds context to the message you are writing:
+
+- **Screenshot of the window**, or **of a panel** (any panel that is showing), taken
+  at the moment you pick it.
+- **Image or file…** from disk. Images are sent as pictures. Text files (logs, scripts,
+  CSV; up to 200 kB) are sent as their text. Other files, such as HDF5 data, cannot be
+  attached; point the assistant at the run instead.
+- **Device…** from the catalog: its name, type, class and PV prefix, so the assistant
+  knows exactly which one you mean. It still reads the current value itself.
+
+You can also drop files onto the input, paste an image from the clipboard, and type
+**@** to pick a device by name; a device you mention this way is attached for you.
+
+Each attachment shows as a chip above the input until you send; the × on a chip removes
+it. A message takes at most eight. In the chat, your message lists what was attached by
+name. With the Claude backend the assistant sees pictures directly; with Gemini
+Enterprise (agy) it is given the picture's file path and opens it itself.
+
 ### Context meter and Compact
 
 The assistant can only hold so much of a conversation at once. After its first reply

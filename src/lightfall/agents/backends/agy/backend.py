@@ -281,6 +281,9 @@ class AgyCliBackend:
             yield TurnErrorEvent("agy backend is not connected")
             return
         self._in_turn = True
+        from lightfall.agents.attachments import images_as_text
+
+        prompt = images_as_text(prompt)  # agy takes text; it can open the file itself
         try:
             async for ev in self._turn_with_subagents(prompt, cancelled, stopping):
                 yield ev

@@ -112,6 +112,8 @@ class ClaudeCodeBackend:
         # them (/compact, ...) without replaying the prompt, so the turn's
         # result stands in for the echo.
         self._slash_sent: list[str] = []
+        # Text of prompts sent with images, awaiting their echo.
+        self._multipart_sent: list[str] = []
         self._begin_turn_state()
 
     async def connect(self) -> None:
@@ -149,7 +151,26 @@ class ClaudeCodeBackend:
         logger.info("[sdk-stream] prompt sent prompt_prefix={!r}", prompt[:80])
         if prompt.lstrip().startswith("/"):
             self._slash_sent.append(prompt)
-        await self.client.query(prompt)
+        from lightfall.agents.attachments import image_block, split_images
+
+        text, images = split_images(prompt)
+        if not images:
+            await self.client.query(prompt)
+            return
+        try:
+            content = [{"type": "text", "text": text}, *(image_block(ref) for ref in images)]
+        except OSError as e:  # the file went away since it was attached
+            logger.warning("[sdk-stream] attached image unreadable ({}); sending text only", e)
+            await self.client.query(text)
+            return
+        # The CLI echoes this back as a block list holding only the text.
+        self._multipart_sent.append(text)
+
+        async def one():
+            yield {"type": "user", "message": {"role": "user", "content": content},
+                   "parent_tool_use_id": None}
+
+        await self.client.query(one())
 
     async def events(self, stopping: Callable[[], bool]) -> AsyncIterator[AgentEvent]:
         """Translate the CLI's message stream into neutral events until it ends.
@@ -180,6 +201,20 @@ class ClaudeCodeBackend:
                 )
             else:
                 yield TurnErrorEvent(f"Agent stream error: {error_msg}\n{error_details}")
+
+    def _is_multipart_echo(self, msg: Any) -> bool:
+        """Is ``msg`` the echo of a prompt this session sent with images?"""
+        from claude_agent_sdk.types import TextBlock
+
+        content = getattr(msg, "content", None)
+        if (not self._multipart_sent or not isinstance(content, list) or not content
+                or getattr(msg, "parent_tool_use_id", None) is not None):
+            return False
+        first = content[0]
+        if isinstance(first, TextBlock) and first.text in self._multipart_sent:
+            self._multipart_sent.remove(first.text)
+            return True
+        return False
 
     def _subagent_results(self, msg: Any) -> Iterator[AgentEvent]:
         """SubagentResultEvents for results of this session's Agent/Task calls."""
@@ -288,7 +323,7 @@ class ClaudeCodeBackend:
                         yield ToolResultEvent(
                             block.tool_use_id,
                             {"content": block.content, "is_error": bool(block.is_error)})
-            if _is_prompt_echo(msg):
+            if _is_prompt_echo(msg) or self._is_multipart_echo(msg):
                 # --replay-user-messages echo: one of our prompts joined the
                 # conversation (as its own turn, or mid-turn into a running one).
                 logger.info("[sdk-stream] prompt accepted")

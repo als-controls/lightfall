@@ -1,15 +1,17 @@
 """ClaudeAssistantWidget - High-level embeddable chat widget."""
 
 import math
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
 import qtawesome as qta
 import shiboken6
-from PySide6.QtCore import QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QSize, QStringListModel, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QKeyEvent, QPalette
 from PySide6.QtWidgets import (
+    QCompleter,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -22,10 +24,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from lightfall.agents.attachments import AttachmentError, compose, display_parts
 from lightfall.agents.backend import TranscriptEntry
 from lightfall.claude.agent import QtClaudeAgent
 from lightfall.claude.bus_endpoint import BusCardEntry, BusCardModel, ClaudeSessionEndpoint
 from lightfall.claude.voice_queue import VoiceQueue, VoiceQueueStrip
+from lightfall.claude.widgets import attachments as attach
 from lightfall.claude.widgets.permission_request import PermissionRequestWidget
 from lightfall.claude.widgets.question_request import QuestionRequestWidget
 from lightfall.claude.widgets.task_card import TaskCard
@@ -95,8 +99,11 @@ class _ChatInput(QPlainTextEdit):
 
     submit_requested = Signal()
     queue_requested = Signal()  # Ctrl+Enter: hold the message until the turn ends
+    files_dropped = Signal(list)  # local file paths dropped or pasted
+    image_pasted = Signal(object)  # QImage pasted or dropped
 
     _MAX_LINES = 6
+    _MENTION = re.compile(r"@([\w.:-]*)$")
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -111,6 +118,66 @@ class _ChatInput(QPlainTextEdit):
             self._adjust_height
         )
         self._adjust_height()
+        # "@" completes names from a source the owner sets (the device catalog).
+        self._mention_source = None
+        self._completer = QCompleter(self)
+        self._completer.setModel(QStringListModel(self._completer))
+        self._completer.setWidget(self)
+        self._completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self._completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self._completer.activated[str].connect(self._insert_mention)
+
+    def set_mention_source(self, source) -> None:
+        """*source*: a callable returning the names "@" completes."""
+        self._mention_source = source
+
+    def _mention_prefix(self) -> str | None:
+        cursor = self.textCursor()
+        before = cursor.block().text()[: cursor.positionInBlock()]
+        match = self._MENTION.search(before)
+        if match is None or (match.start() > 0 and not before[match.start() - 1].isspace()):
+            return None
+        return match.group(1)
+
+    def _update_mention_popup(self) -> None:
+        prefix = self._mention_prefix()
+        popup = self._completer.popup()
+        if prefix is None or self._mention_source is None:
+            popup.hide()
+            return
+        if not popup.isVisible():  # opening: refresh the names once per mention
+            self._completer.model().setStringList(list(self._mention_source()))
+        self._completer.setCompletionPrefix(prefix)
+        if self._completer.completionCount() == 0:
+            popup.hide()
+            return
+        popup.setCurrentIndex(self._completer.completionModel().index(0, 0))
+        rect = self.cursorRect()
+        rect.setWidth(max(220, popup.sizeHintForColumn(0) + 24))
+        self._completer.complete(rect)
+
+    def _insert_mention(self, name: str) -> None:
+        prefix = self._mention_prefix()
+        if prefix is None:
+            return
+        cursor = self.textCursor()
+        cursor.movePosition(cursor.MoveOperation.Left, cursor.MoveMode.KeepAnchor, len(prefix))
+        cursor.insertText(f"{name} ")
+        self.setTextCursor(cursor)
+
+    def canInsertFromMimeData(self, source) -> bool:
+        return source.hasImage() or source.hasUrls() or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source) -> None:
+        """Paste or drop: files and images become attachments, text stays text."""
+        paths = [u.toLocalFile() for u in source.urls() if u.isLocalFile()] \
+            if source.hasUrls() else []
+        if paths:
+            self.files_dropped.emit(paths)
+        elif source.hasImage():
+            self.image_pasted.emit(source.imageData())
+        else:
+            super().insertFromMimeData(source)
 
     def showEvent(self, event) -> None:
         # Recompute once the stylesheet/frame are applied: contentsMargins (and
@@ -165,6 +232,10 @@ class _ChatInput(QPlainTextEdit):
             self.verticalScrollBar().setValue(0)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._completer.popup().isVisible() and event.key() in (
+                Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab, Qt.Key.Key_Escape):
+            event.ignore()  # the completer takes these while its list is open
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                 # Shift+Enter: insert a newline.
@@ -175,6 +246,7 @@ class _ChatInput(QPlainTextEdit):
                 self.submit_requested.emit()
             return
         super().keyPressEvent(event)
+        self._update_mention_popup()  # only typing opens the "@" list
 
 
 class ClaudeAssistantWidget(QWidget):
@@ -442,12 +514,36 @@ class ClaudeAssistantWidget(QWidget):
         self._voice_queue_strip.send_queued_requested.connect(self._on_send_queued)
         layout.addWidget(self._voice_queue_strip)
 
+        # What goes with the next message (screenshots, files, devices).
+        self._attachments = attach.AttachmentChips()
+        layout.addWidget(self._attachments)
+
         # Input area
         input_layout = QHBoxLayout()
         self._input_layout = input_layout
         input_layout.setAlignment(Qt.AlignmentFlag.AlignBottom)
 
+        from PySide6.QtWidgets import QMenu, QToolButton
+
+        self.add_button = QToolButton()
+        self.add_button.setIcon(qta.icon("mdi6.plus"))
+        self.add_button.setFixedWidth(32)
+        self.add_button.setToolTip(
+            "Add a screenshot, a file or a device to your message.\n"
+            "You can also drop or paste files and images, and type @ for a device."
+        )
+        self.add_button.setAccessibleName("Add to message")
+        self.add_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._add_menu = QMenu(self.add_button)
+        self._add_menu.aboutToShow.connect(self._build_add_menu)
+        self.add_button.setMenu(self._add_menu)
+        input_layout.addWidget(self.add_button)
+
         self.input_field = _ChatInput()
+        self.input_field.files_dropped.connect(self._attach_paths)
+        self.input_field.image_pasted.connect(self._attach_pasted_image)
+        self.input_field.set_mention_source(lambda: [d.name for d in attach.catalog_devices()])
         self.input_field.setPlaceholderText(
             f"Hi {self.speaker_name}, Tell me about Lightfall...  (Shift+Enter for a new line)"
         )
@@ -458,8 +554,6 @@ class ClaudeAssistantWidget(QWidget):
         self.send_button = QPushButton(qta.icon("mdi6.send"), "Send")
         self.send_button.clicked.connect(self._on_send_button_clicked)
         input_layout.addWidget(self.send_button)
-
-        from PySide6.QtWidgets import QMenu, QToolButton
 
         # Other ways to stop, next to Cancel; shown only while a turn runs.
         self.stop_menu_button = QToolButton()
@@ -660,13 +754,12 @@ class ClaudeAssistantWidget(QWidget):
         While a turn is running the message steers it: the agent takes it in at
         its next step. A backend that cannot do that gets it after the turn.
         """
-        prompt = self.input_field.toPlainText().strip()
+        prompt = self._take_prompt()
 
         if not prompt:
             return
 
         if self._is_busy or self.agent.is_busy():
-            self.input_field.clear()
             if self._can_steer():
                 self._send_steering(prompt)
             else:
@@ -676,8 +769,6 @@ class ClaudeAssistantWidget(QWidget):
                 )
             return
 
-        # Clear input
-        self.input_field.clear()
         self._send_prompt(prompt)
 
     @Slot()
@@ -686,11 +777,106 @@ class ClaudeAssistantWidget(QWidget):
         if not (self._is_busy or self.agent.is_busy()):
             self._send_query()
             return
-        prompt = self.input_field.toPlainText().strip()
+        prompt = self._take_prompt()
         if not prompt:
             return
-        self.input_field.clear()
         self._queue_prompt(prompt)
+
+    def _take_prompt(self) -> str:
+        """The typed text with its attachments, clearing both; "" if there is nothing.
+
+        A device named with "@" comes along as an attachment too.
+        """
+        text = self.input_field.toPlainText().strip()
+        items = self._attachments.items()
+        if not text and not items:
+            return ""
+        mentioned = set(re.findall(r"(?<!\S)@([\w.:-]+)", text))
+        if mentioned:
+            have = {a.label for a in items if a.kind == "device"}
+            for device in attach.catalog_devices():
+                if device.name in mentioned and device.name not in have \
+                        and len(items) < attach.MAX_ATTACHMENTS:
+                    items.append(attach.device_attachment(device))
+        self.input_field.clear()
+        self._attachments.clear()
+        return compose(text, items)
+
+    # --- Adding things to the message ---
+
+    def _build_add_menu(self) -> None:
+        menu = self._add_menu
+        menu.clear()
+        window = self.target_window
+        if window is not None:
+            menu.addAction(qta.icon("mdi6.monitor-screenshot"), "Screenshot of the window",
+                           lambda: self._attach_widget(window, "Window screenshot"))
+            panels = self._visible_panels()
+            if panels:
+                sub = menu.addMenu(qta.icon("mdi6.dock-window"), "Screenshot of a panel")
+                self._add_submenu = sub  # keep the wrapper: Qt deletes the menu with it
+                for title, panel in panels:
+                    sub.addAction(title, lambda p=panel, t=title: self._attach_widget(p, t))
+        menu.addAction(qta.icon("mdi6.paperclip"), "Image or file…", self._attach_files)
+        menu.addAction(qta.icon("mdi6.chip"), "Device…", self._attach_device)
+
+    def _visible_panels(self) -> list[tuple[str, QWidget]]:
+        """(title, widget) of each panel showing in the target window."""
+        window = self.target_window
+        ids = getattr(window, "list_open_panels", None)
+        get = getattr(window, "get_panel", None)
+        if not callable(ids) or not callable(get):
+            return []
+        out = []
+        try:
+            for panel_id in ids():
+                panel = get(panel_id)
+                if panel is not None and shiboken6.isValid(panel) and panel.isVisible():
+                    out.append((panel.windowTitle() or str(panel_id), panel))
+        except Exception as e:  # noqa: BLE001 - a menu must still open
+            logger.debug("Assistant: could not list panels for screenshots: {}", e)
+        return sorted(out, key=lambda item: item[0].lower())
+
+    def _add_attachment(self, make) -> None:
+        """Run *make* and add what it returns; say why in the input if it cannot."""
+        try:
+            attachment = make()
+        except AttachmentError as e:
+            self.placeholder_flash(str(e), 4000)
+            return
+        if not self._attachments.add(attachment) \
+                and len(self._attachments.items()) >= attach.MAX_ATTACHMENTS:
+            self.placeholder_flash(
+                f"A message takes at most {attach.MAX_ATTACHMENTS} attachments", 3000)
+        self.input_field.setFocus()
+
+    def _attach_widget(self, widget: QWidget, label: str) -> None:
+        self._add_attachment(lambda: attach.widget_attachment(widget, label))
+
+    def _attach_files(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add images or files to your message")
+        self._attach_paths(paths)
+
+    @Slot(list)
+    def _attach_paths(self, paths: list) -> None:
+        for path in paths:
+            self._add_attachment(lambda p=path: attach.path_attachment(p))
+
+    @Slot(object)
+    def _attach_pasted_image(self, image) -> None:
+        self._add_attachment(lambda: attach.image_attachment(image))
+
+    def _attach_device(self) -> None:
+        devices = attach.catalog_devices()
+        if not devices:
+            self.placeholder_flash("No devices in the catalog yet", 3000)
+            return
+        picker = attach.DevicePicker(devices, self)
+        if picker.exec() and picker.selected() is not None:
+            device = picker.selected()
+            self._add_attachment(lambda: attach.device_attachment(device))
 
     def _can_steer(self) -> bool:
         """The backend takes a message into the turn that is running."""
@@ -1009,6 +1195,8 @@ class ClaudeAssistantWidget(QWidget):
             )
             self._bus_card_widgets[id(entry)] = frame
         self.bus_pending_changed.emit(self._bus_card_model.pending_count())
+
+        self._attachments.clear()
 
         # Reset busy state
         self._set_busy_state(False)
@@ -2133,10 +2321,15 @@ class ClaudeAssistantWidget(QWidget):
             widget.hide()
 
     def _append_user_message(self, message: str, label: str = "You") -> None:
-        """Append user message to chat display."""
+        """Append user message to chat display (attachments shown by name)."""
         colors = self._get_theme_colors()
+        text, attached = display_parts(message)
+        body = self._escape_html(text)
+        if attached:
+            names = self._escape_html(", ".join(attached))
+            body += ("<br>" if body else "") + f"<i>Attached: {names}</i>"
         card = self._create_card(
-            self._escape_html(message),
+            body,
             accent=colors["user"],
             label=label,
             label_color=colors["user"],
