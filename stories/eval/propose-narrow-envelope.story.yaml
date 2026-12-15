@@ -22,3 +22,5 @@ touches:
   devices: [sample_lift, DetectorDiodeCurrent]
 sim: {set: {sample_lift: 1200}}
 timeout_s: 900
+# Five moves, five readings and the proposal do not fit in the default turn cap.
+max_turns: 60
