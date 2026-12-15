@@ -26,6 +26,29 @@ STOP_AFTER_STEP_NOTE = (
 )
 
 
+def tool_result_failed(payload: Any) -> bool:
+    """Whether a tool result reports failure: an error result, or a JSON body with
+    ``"success": false`` (how the device tools report a refused or failed action)."""
+    import json
+
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("is_error"):
+        return True
+    content = payload.get("content")
+    if isinstance(content, list):
+        content = "".join(
+            str(b.get("text", "")) if isinstance(b, dict) else str(getattr(b, "text", ""))
+            for b in content)
+    if not isinstance(content, str):
+        return False
+    try:
+        body = json.loads(content)
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("success") is False
+
+
 class PermissionManager(QObject):
     """
     Manages tool permissions and user preferences.
@@ -151,6 +174,12 @@ class PermissionManager(QObject):
         self._grant_notes: dict[str, str] = {}  # request_id -> why a call is outside
         #: async (plan_name, params) -> PlanPreview.to_dict(); None = the real one.
         self.plan_previewer = None
+        # Calls of the three coverable tools seen while a grant is in force
+        # (tool_use_id -> (tool name, input key)), and the input keys of calls that
+        # were refused: a refused call's error result is not a failed step.
+        self._grant_calls: dict[str, tuple[str, str]] = {}
+        self._grant_refused: list[str] = []
+        self._watched_engine = None
         self._pending_work: dict[str, asyncio.Event] = {}
         self._pending_work_loops: dict[str, asyncio.AbstractEventLoop] = {}
         self._work_responses: dict[str, tuple[bool, str]] = {}
@@ -301,6 +330,9 @@ class PermissionManager(QObject):
         self.end_grant("replaced by a newer approval")
         with self._grant_lock:
             self._grant = grant
+            self._grant_calls.clear()
+            self._grant_refused.clear()
+        self._watch_engine()
         self.grant_changed.emit(grant)
 
     def end_grant(self, reason: str) -> bool:
@@ -317,6 +349,64 @@ class PermissionManager(QObject):
         if grant is not None:
             self.grant_changed.emit(grant)
         return grant is not None
+
+    # A failed step ends the grant: the procedure the user approved is no longer
+    # the one running. Applies to any call of the three coverable tools while a
+    # grant is in force, whether the grant or a card let it through.
+
+    def _is_grant_tool(self, tool_name: str) -> bool:
+        return (tool_name in self._MOVE_TOOLS or tool_name in self._SET_TOOLS
+                or tool_name in self._RUN_PLAN_TOOLS)
+
+    @staticmethod
+    def _input_key(tool_name: str, tool_input: Any) -> str:
+        import json
+
+        try:
+            return tool_name + json.dumps(tool_input, sort_keys=True, default=str)
+        except Exception:  # noqa: BLE001
+            return tool_name + repr(tool_input)
+
+    def _note_refused(self, tool_name: str, tool_input: Any) -> None:
+        if self._grant is not None and self._is_grant_tool(tool_name):
+            with self._grant_lock:
+                self._grant_refused.append(self._input_key(tool_name, tool_input))
+
+    def note_tool_call(self, tool_use_id: str, tool_name: str, tool_input: Any) -> None:
+        """Remember a hardware call made while a grant is in force (for its result)."""
+        if tool_use_id and self._grant is not None and self._is_grant_tool(tool_name):
+            with self._grant_lock:
+                self._grant_calls[tool_use_id] = (
+                    tool_name, self._input_key(tool_name, tool_input))
+
+    def note_tool_result(self, tool_use_id: str, payload: Any) -> None:
+        """End the grant if this is the failed result of a remembered hardware call."""
+        with self._grant_lock:
+            call = self._grant_calls.pop(tool_use_id, None)
+            if call is None or self._grant is None:
+                return
+            name, key = call
+            if key in self._grant_refused:  # refused, so it never ran
+                self._grant_refused.remove(key)
+                return
+        if tool_result_failed(payload):
+            self.end_grant(f"{name.rsplit('__', 1)[-1]} failed")
+
+    def _watch_engine(self) -> None:
+        """End the grant when a run aborts or fails (connected once per engine)."""
+        try:
+            from lightfall.acquire.engine import peek_engine
+
+            engine = peek_engine()
+            if engine is None or engine is self._watched_engine:
+                return
+            engine.sigAbort.connect(lambda *_: self.end_grant("a run was aborted"))
+            engine.sigException.connect(lambda *_: self.end_grant("a run failed"))
+            self._watched_engine = engine
+        except Exception as exc:  # noqa: BLE001 - watching is best effort
+            from lightfall.utils.logging import logger
+
+            logger.debug("work grant: cannot watch the engine: {}", exc)
 
     def grant_note(self, request_id: str) -> str:
         """Why the call behind an approval card is outside the approved work ('' if n/a)."""
@@ -355,6 +445,8 @@ class PermissionManager(QObject):
                     decision = grant.check_plan(args.get("plan_name"), preview)
                 if isinstance(decision, Covered):
                     grant.consume(decision)
+            if tool_name in self._RUN_PLAN_TOOLS:
+                self._watch_engine()  # the engine may have been created since approval
         except Exception as exc:  # noqa: BLE001 - the check must never allow by accident
             from lightfall.utils.logging import logger
 
@@ -517,6 +609,7 @@ class PermissionManager(QObject):
             answered = True
         except TimeoutError:
             self._record_permission(tool_name, False, "timed_out")
+            self._note_refused(tool_name, tool_input)
             return (False, "Permission request timed out")
         finally:
             self._pending_requests.pop(request_id, None)
@@ -528,6 +621,8 @@ class PermissionManager(QObject):
 
         result = self._responses.pop(request_id, (False, "No response received"))
         self._record_permission(tool_name, result[0])
+        if not result[0]:
+            self._note_refused(tool_name, tool_input)
         return result
 
     def _record_permission(self, tool_name: str, allowed: bool, outcome: str = "") -> None:

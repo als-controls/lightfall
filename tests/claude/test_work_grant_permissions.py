@@ -240,3 +240,78 @@ def test_unanswered_work_approval_expires_its_card():
     assert asyncio.run(pm.request_work_approval({})) == (
         False, "The user did not answer in time")
     assert expired == seen and len(seen) == 1
+
+
+# --- a failed step ends the grant ----------------------------------------------
+
+def _result(body, is_error=False):
+    import json
+
+    return {"content": [{"type": "text", "text": json.dumps(body)}], "is_error": is_error}
+
+
+def test_tool_result_failed():
+    from lightfall.claude.permission_manager import tool_result_failed
+
+    assert tool_result_failed(_result({"success": False, "error": "limit"}))
+    assert tool_result_failed({"content": "anything", "is_error": True})
+    assert tool_result_failed({"content": '{"success": false}', "is_error": None})
+    assert not tool_result_failed(_result({"success": True}))
+    assert not tool_result_failed({"content": "moved", "is_error": False})
+    assert not tool_result_failed(_result([1, 2])) and not tool_result_failed(None)
+
+
+def test_failed_step_ends_the_grant():
+    pm = _pm()
+    grant = pm._grant
+    args = {"name": "sample_x", "position": 5}
+    _ask(pm, MOVE, args)
+    pm.note_tool_call("t1", MOVE, args)
+    pm.note_tool_result("t1", _result({"success": True}))
+    assert pm.active_grant is grant
+    pm.note_tool_call("t2", MOVE, args)
+    pm.note_tool_result("t2", _result({"success": False, "error": "stalled"}))
+    assert pm.active_grant is None and grant.ended == "lightfall_move_motor failed"
+
+
+def test_other_tools_and_unknown_results_do_not_end_it():
+    pm = _pm()
+    pm.note_tool_call("t1", "Bash", {"command": "false"})
+    pm.note_tool_result("t1", {"content": "exit 1", "is_error": True})
+    pm.note_tool_result("never-seen", {"content": "x", "is_error": True})
+    pm.note_tool_call("", MOVE, {})
+    pm.note_tool_result("", {"content": "x", "is_error": True})
+    assert pm.active_grant is not None
+
+
+def test_a_refused_call_is_not_a_failed_step():
+    pm = _pm()
+    args = {"name": "sample_x", "position": 12}
+    _ask(pm, MOVE, args, answer=False)  # outside the envelope, user says no
+    pm.note_tool_call("t1", MOVE, args)
+    pm.note_tool_result("t1", {"content": "User denied permission", "is_error": True})
+    assert pm.active_grant is not None
+    pm.note_tool_call("t2", MOVE, args)  # the same call allowed later, and failing
+    pm.note_tool_result("t2", {"content": "boom", "is_error": True})
+    assert pm.active_grant is None
+
+
+def test_engine_abort_or_failure_ends_the_grant(monkeypatch):
+    from PySide6.QtCore import QObject, Signal
+
+    import lightfall.acquire.engine as engine_mod
+
+    class Engine(QObject):
+        sigAbort = Signal()
+        sigException = Signal(Exception)
+
+    engine = Engine()
+    monkeypatch.setattr(engine_mod, "peek_engine", lambda: engine)
+    pm = _pm()
+    grant = pm._grant
+    engine.sigAbort.emit()
+    assert grant.ended == "a run was aborted"
+    pm.set_grant(Grant(Envelope.from_dict(RAW)))
+    grant = pm._grant
+    engine.sigException.emit(RuntimeError("x"))
+    assert grant.ended == "a run failed" and pm._watched_engine is engine

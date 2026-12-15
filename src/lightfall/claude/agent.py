@@ -733,6 +733,10 @@ class QtClaudeAgent(QObject):
             if hasattr(self._worker, name):  # the legacy worker lacks them
                 getattr(self._worker, name).connect(getattr(self, name))
         self._worker.tool_result.connect(self.tool_result)
+        # Approved multi-step work ends when one of its hardware steps fails.
+        if hasattr(self._worker, "tool_call_detail"):
+            self._worker.tool_call_detail.connect(self._note_tool_call)
+        self._worker.tool_result.connect(self._note_tool_result)
         self._worker.error_occurred.connect(self.error_occurred)
         self._worker.query_completed.connect(self.query_completed)
         self._worker.query_cancelled.connect(self.query_cancelled)
@@ -891,6 +895,16 @@ class QtClaudeAgent(QObject):
 
             self._worker.send_query(STOP_AFTER_STEP_NOTE)
         return True
+
+    def _note_tool_call(self, name: str, tool_input: dict, tool_use_id: str, _parent: str) -> None:
+        manager = getattr(self, "_permission_manager", None)
+        if manager is not None:
+            manager.note_tool_call(tool_use_id, name, tool_input)
+
+    def _note_tool_result(self, tool_use_id: str, payload: dict) -> None:
+        manager = getattr(self, "_permission_manager", None)
+        if manager is not None:
+            manager.note_tool_result(tool_use_id, payload)
 
     def end_work_grant(self, reason: str) -> bool:
         """End the approved multi-step work in force, if any (see ``work_grant``)."""
