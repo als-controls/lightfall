@@ -107,6 +107,19 @@ it. A message takes at most eight. In the chat, your message lists what was atta
 name. With the Claude backend the assistant sees pictures directly; with Gemini
 Enterprise (agy) it is given the picture's file path and opens it itself.
 
+### Copy, quote and send again
+
+Point at one of your messages or one of the assistant's replies and small buttons appear
+at its top right:
+
+- **Copy** puts the message on the clipboard. For a reply this is the text as the
+  assistant wrote it, including Markdown tables and code. If you have selected part of
+  the message, only that part is copied.
+- **Quote** adds the message (or the part you selected) to the input as a quotation, so
+  you can ask about it.
+- **Send again**, on your own messages, sends the same message once more, attachments
+  included. It adds a new turn; it does not undo what happened after the first time.
+
 ### Context meter and Compact
 
 The assistant can only hold so much of a conversation at once. After its first reply

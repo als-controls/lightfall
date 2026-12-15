@@ -11,6 +11,7 @@ import shiboken6
 from PySide6.QtCore import QSize, QStringListModel, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QKeyEvent, QPalette
 from PySide6.QtWidgets import (
+    QApplication,
     QCompleter,
     QFrame,
     QGraphicsOpacityEffect,
@@ -1737,6 +1738,7 @@ class ClaudeAssistantWidget(QWidget):
                 accent="#9c27b0",
                 label=self.speaker_name,
                 label_color="#9c27b0",
+                actions=True,  # usable once the block is complete
             )
         elif kind == "thinking":
             frame = self._create_card(
@@ -1791,6 +1793,7 @@ class ClaudeAssistantWidget(QWidget):
             # One markdown render at end — see spec for the perf rationale.
             from lightfall.claude.markdown import render_markdown
             bubble.label.setText(render_markdown(bubble.buffer))
+            self._set_message_source(bubble.frame, bubble.buffer)
         elif bubble.kind == "thinking":
             # Thinking stays plaintext, but re-render once without the trailing
             # newline(s) the model appends — otherwise _escape_html's "\n"->"<br>"
@@ -2222,10 +2225,14 @@ class ClaudeAssistantWidget(QWidget):
         label_color: str = "",
         italic: bool = False,
         small: bool = False,
+        actions: bool = False,
     ) -> QFrame:
         """Create a styled card widget (fragment-style box with accent bar).
 
         Returns a QFrame with a colored left border, label, and rich-text body.
+        ``actions``: give the card the copy / quote buttons of a chat message
+        (see ``_add_message_actions``; set the text they act on with
+        ``_set_message_source``).
         """
         palette = self.palette()
         base = palette.color(QPalette.ColorRole.Base)
@@ -2254,7 +2261,15 @@ class ClaudeAssistantWidget(QWidget):
                 f"font-weight: bold; font-size: {scaled_pt(8)}pt; color: {lc}; "
                 f"letter-spacing: 1px;"
             )
-            card_layout.addWidget(lbl)
+            if actions:
+                header = QHBoxLayout()
+                header.setContentsMargins(0, 0, 0, 0)
+                header.addWidget(lbl)
+                header.addStretch(1)
+                header.addWidget(self._add_message_actions(card))
+                card_layout.addLayout(header)
+            else:
+                card_layout.addWidget(lbl)
 
         body_label = QLabel()
         body_label.setWordWrap(True)
@@ -2280,6 +2295,107 @@ class ClaudeAssistantWidget(QWidget):
 
         card_layout.addWidget(body_label)
         return card
+
+    # --- Per-message actions (copy, quote, send again) ---
+
+    def _add_message_actions(self, card: QFrame) -> QWidget:
+        """The row of small buttons in a message card's header, shown on hover."""
+        from PySide6.QtWidgets import QToolButton
+
+        bar = QWidget()
+        bar.setObjectName("messageActions")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+
+        def button(key: str, icon: str, tip: str, slot) -> None:
+            b = QToolButton()
+            b.setIcon(qta.icon(icon))
+            b.setAutoRaise(True)
+            b.setFixedSize(20, 18)
+            b.setIconSize(QSize(13, 13))
+            b.setToolTip(tip)
+            b.setAccessibleName(tip)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False: slot(card))
+            b.setProperty("action", key)
+            row.addWidget(b)
+
+        button("copy", "mdi6.content-copy",
+               "Copy this message (or the part you selected)", self._copy_message)
+        button("quote", "mdi6.format-quote-close",
+               "Quote this message (or the part you selected) in your reply",
+               self._quote_message)
+        button("resend", "mdi6.replay", "Send this message again", self._resend_message)
+        row.itemAt(2).widget().hide()  # shown for the user's own messages only
+
+        # Keep the header the same height whether or not the buttons show.
+        policy = bar.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        bar.setSizePolicy(policy)
+        bar.hide()
+        card._message_actions = bar
+        card._message_source = ""
+        card._message_prompt = None
+        card.installEventFilter(self)
+        return bar
+
+    def eventFilter(self, obj, event) -> bool:
+        bar = getattr(obj, "_message_actions", None)
+        if bar is not None and shiboken6.isValid(bar):
+            if event.type() == event.Type.Enter:
+                bar.setVisible(bool(obj._message_source))
+            elif event.type() == event.Type.Leave:
+                bar.hide()
+        return super().eventFilter(obj, event)
+
+    @staticmethod
+    def _set_message_source(card: QFrame, text: str, prompt: str | None = None) -> None:
+        """What a card's actions act on: its plain ``text``; ``prompt`` (a user
+        message, attachments included) also allows sending it again."""
+        card._message_source = text
+        card._message_prompt = prompt
+        bar = getattr(card, "_message_actions", None)
+        if bar is not None:
+            for b in bar.findChildren(QWidget):
+                if b.property("action") == "resend":
+                    b.setVisible(prompt is not None)
+
+    def _message_text(self, card: QFrame) -> str:
+        """The part of the message the user selected, else all of it."""
+        body = self._find_body_label(card)
+        if body is not None and body.hasSelectedText():
+            return body.selectedText().replace("\u2029", "\n").replace("\u2028", "\n")
+        return getattr(card, "_message_source", "")
+
+    def _copy_message(self, card: QFrame) -> None:
+        text = self._message_text(card)
+        if text:
+            QApplication.clipboard().setText(text)
+            self.placeholder_flash("Copied", 1200)
+
+    def _quote_message(self, card: QFrame) -> None:
+        text = self._message_text(card).strip()
+        if not text:
+            return
+        quoted = "\n".join(f"> {line}" if line else ">" for line in text.splitlines())
+        existing = self.input_field.toPlainText()
+        if existing and not existing.endswith("\n"):
+            existing += "\n"
+        self.input_field.setPlainText(f"{existing}{quoted}\n\n")
+        cursor = self.input_field.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self.input_field.setTextCursor(cursor)
+        self.input_field.setFocus()
+
+    def _resend_message(self, card: QFrame) -> None:
+        prompt = getattr(card, "_message_prompt", None)
+        if not prompt:
+            return
+        if not self._can_send_now() or self.agent.is_busy():
+            self.placeholder_flash("Send it again when this turn has finished", 2500)
+            return
+        self._send_prompt(prompt)
 
     @staticmethod
     def _find_body_label(card: QFrame) -> QLabel | None:
@@ -2330,10 +2446,12 @@ class ClaudeAssistantWidget(QWidget):
             body += ("<br>" if body else "") + f"<i>Attached: {names}</i>"
         card = self._create_card(
             body,
+            actions=True,
             accent=colors["user"],
             label=label,
             label_color=colors["user"],
         )
+        self._set_message_source(card, text, prompt=message)
         self._add_widget(card)
 
     def _append_assistant_message(self, message: str) -> None:
@@ -2345,7 +2463,9 @@ class ClaudeAssistantWidget(QWidget):
             accent="#9c27b0",
             label=self.speaker_name,
             label_color="#9c27b0",
+            actions=True,
         )
+        self._set_message_source(card, message)
         self._add_widget(card)
 
     def _append_thinking_message(self, thinking: str) -> None:
