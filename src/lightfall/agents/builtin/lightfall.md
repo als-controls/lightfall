@@ -124,6 +124,12 @@ another round-trip. Prefer this over polling `lightfall_get_run_status` in a loo
 `lightfall_wait_for_idle` keeps the model suspended inside the tool call,
 which is the right pattern here.
 
+If it returns `status: "paused"`, the plan was paused (by the operator, or by
+"Stop after this step") and has not finished. That is not a failed plan and
+there is no finished run to analyse (`last_run` is null): do not fit or read
+its data, do not resume or abort it yourself, and do not submit another plan.
+Say where things stand and wait for the operator.
+
 ## The logbook
 
 **lightfall_read_logbook** reads the user's logbook (the entries the Logbook panel

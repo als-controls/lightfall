@@ -11,6 +11,7 @@ from typing import Any
 
 from PySide6.QtWidgets import QApplication
 
+from lightfall.utils.provenance import assistant_action
 from lightfall.utils.threads import invoke_in_main_thread, is_main_thread
 
 
@@ -19,6 +20,9 @@ def run_on_main_thread(func: Callable[..., Any], *args: Any) -> Any:
 
     If already on the main thread, calls directly. Otherwise marshals
     via Qt event and blocks until complete.
+
+    Only assistant tools come through here, so the call runs inside
+    ``assistant_action``: a plan it submits is recorded as the assistant's.
 
     Args:
         func: The function to run.
@@ -32,7 +36,8 @@ def run_on_main_thread(func: Callable[..., Any], *args: Any) -> Any:
     """
     app = QApplication.instance()
     if not app or is_main_thread():
-        return func(*args)
+        with assistant_action():
+            return func(*args)
 
     # Need to marshal to main thread and block for result
     result_holder: dict[str, Any] = {
@@ -43,7 +48,8 @@ def run_on_main_thread(func: Callable[..., Any], *args: Any) -> Any:
 
     def _wrapper() -> None:
         try:
-            result_holder["value"] = func(*args)
+            with assistant_action():
+                result_holder["value"] = func(*args)
         except Exception as exc:
             import traceback
             result_holder["error"] = f"{exc}\n{traceback.format_exc()}"

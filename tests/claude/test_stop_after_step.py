@@ -218,3 +218,85 @@ def test_agent_stop_needs_a_permission_manager():
     from lightfall.claude.agent import QtClaudeAgent
 
     assert QtClaudeAgent.request_stop_after_step(SimpleNamespace(permission_manager=None)) is False
+
+
+# --- whose plan it is ---------------------------------------------------------
+
+class OwnedEngine(FakeEngine):
+    def __init__(self, owner, state="RUNNING"):
+        super().__init__(state)
+        from types import SimpleNamespace
+
+        self._current = SimpleNamespace(submitted_by=owner)
+
+    def get_current_procedure(self):
+        return self._current
+
+
+def test_engine_records_who_submitted_a_plan():
+    from lightfall.acquire.engine.base import PrioritizedProcedure
+    from lightfall.claude._internal.threading import run_on_main_thread
+
+    assert PrioritizedProcedure(1, None).submitted_by == "operator"
+    made = run_on_main_thread(lambda: PrioritizedProcedure(1, None))
+    assert made.submitted_by == "assistant"
+    assert PrioritizedProcedure(1, None).submitted_by == "operator"
+
+
+def test_stops_leave_the_operators_plan_running(w):  # noqa: F811
+    engine = OwnedEngine("operator")
+    _busy(w, engine)
+    menu = _menu(w)
+    assert "Stop now" in menu and "Stop now and abort the plan" not in menu
+    assert "Stop now and abort the running plan" in menu
+    menu["Stop after this step"].trigger()
+    assert w.agent.stop_requests == 1 and engine.calls == []
+    assert "next checkpoint" not in _text(w)
+    _menu(w)["Stop now"].trigger()
+    assert engine.calls == [] and "keeps running" in _text(w)
+
+
+def test_operators_plan_can_still_be_aborted_on_purpose(w):  # noqa: F811
+    engine = OwnedEngine("operator")
+    _busy(w, engine)
+    _menu(w)["Stop now and abort the running plan"].trigger()
+    assert engine.calls and engine.calls[0][0] == "abort"
+
+
+def test_assistants_plan_is_paused_and_aborted_as_before(w):  # noqa: F811
+    engine = OwnedEngine("assistant")
+    _busy(w, engine)
+    menu = _menu(w)
+    assert "Stop now and abort the plan" in menu
+    assert "Stop now and abort the running plan" not in menu
+    menu["Stop after this step"].trigger()
+    assert engine.calls == [("pause", True)]
+
+
+def test_paused_card_waits_for_the_checkpoint(w):  # noqa: F811
+    class Slow(FakeEngine):
+        def pause(self, defer=False):  # asked, but the point is still finishing
+            self.calls.append(("pause", defer))
+
+    engine = Slow("RUNNING")
+    _busy(w, engine)
+    w._stop_after_step()
+    w.agent.complete()
+    assert "PLAN PAUSED" not in _text(w) and w._pause_watch.isActive()
+    engine.state_name = "PAUSED"
+    w._check_pause_reached()
+    assert "PLAN PAUSED" in _text(w) and not w._pause_watch.isActive()
+
+
+def test_pause_watch_ends_quietly_if_the_plan_finishes(w):  # noqa: F811
+    class Slow(FakeEngine):
+        def pause(self, defer=False):
+            self.calls.append(("pause", defer))
+
+    engine = Slow("RUNNING")
+    _busy(w, engine)
+    w._stop_after_step()
+    w.agent.complete()
+    engine.state_name = "IDLE"
+    w._check_pause_reached()
+    assert "PLAN PAUSED" not in _text(w) and not w._pause_watch.isActive()

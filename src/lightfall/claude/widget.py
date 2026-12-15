@@ -631,6 +631,10 @@ class ClaudeAssistantWidget(QWidget):
         # Track busy state for button toggling
         self._is_busy = False
         self._accepting_input = True
+        self._soft_stop_pausing = False
+        self._pause_watch = QTimer(self)
+        self._pause_watch.setInterval(500)
+        self._pause_watch.timeout.connect(self._check_pause_reached)
         # Store default placeholder for restoration
         self._default_placeholder = (
             f"Hi {self.speaker_name}, Tell me about Lightfall...  (Shift+Enter for a new line)"
@@ -1063,22 +1067,57 @@ class ClaudeAssistantWidget(QWidget):
         soft.setEnabled(not self._soft_stop_requested)
         soft.triggered.connect(lambda _checked=False: self._stop_after_step())
         plan_active = self._engine_state_name() in ("RUNNING", "PAUSED")
+        foreign = plan_active and self._plan_is_operators()
+        if foreign:
+            soft.setToolTip(
+                "The action in progress finishes; nothing new starts. The plan in "
+                f"the RunEngine was not started by {self.speaker_name} and keeps running."
+            )
         hard = menu.addAction(
             qta.icon("mdi6.stop-circle-outline"),
-            "Stop now and abort the plan" if plan_active else "Stop now",
+            "Stop now and abort the plan" if plan_active and not foreign else "Stop now",
         )
-        hard.setToolTip(
-            f"Stops {self.speaker_name} and aborts the plan in the RunEngine."
-            if plan_active else f"Stops {self.speaker_name} (no plan is running)."
-        )
+        if foreign:
+            hard.setToolTip(
+                f"Stops {self.speaker_name}. The plan in the RunEngine was not "
+                f"started by {self.speaker_name} and keeps running."
+            )
+            both = menu.addAction(
+                qta.icon("mdi6.stop-circle"), "Stop now and abort the running plan")
+            both.setToolTip(
+                f"Stops {self.speaker_name} and also aborts the plan in the "
+                f"RunEngine, which {self.speaker_name} did not start."
+            )
+            both.triggered.connect(
+                lambda _checked=False: self._stop_now(abort_operators_plan=True))
+        else:
+            hard.setToolTip(
+                f"Stops {self.speaker_name} and aborts the plan in the RunEngine."
+                if plan_active else f"Stops {self.speaker_name} (no plan is running)."
+            )
         hard.triggered.connect(lambda _checked=False: self._stop_now())
+
+    def _plan_is_operators(self) -> bool:
+        """The plan in the engine is known to have been started by the operator.
+
+        False when an assistant tool submitted it, and when the engine cannot
+        say (then the stop buttons treat it as the assistant's, as before).
+        """
+        from lightfall.utils.provenance import OPERATOR
+
+        try:
+            current = self._engine().get_current_procedure()
+        except Exception:  # noqa: BLE001 - no engine, or one without a queue
+            return False
+        return getattr(current, "submitted_by", "") == OPERATOR
 
     def _stop_after_step(self) -> None:
         """Soft stop: the current action finishes, then the turn ends.
 
         Refuses every further tool call this turn (the agent is told why and
         reports), and asks a running plan to pause at its next checkpoint
-        (Bluesky's deferred pause), where it can be resumed or aborted.
+        (Bluesky's deferred pause), where it can be resumed or aborted. A plan
+        the operator started is left running.
         """
         if not self._is_busy or self._soft_stop_requested:
             return
@@ -1086,7 +1125,8 @@ class ClaudeAssistantWidget(QWidget):
         enforced = bool(request()) if callable(request) else False
         pausing = False
         engine = self._engine()
-        if engine is not None and self._engine_state_name() == "RUNNING":
+        if (engine is not None and self._engine_state_name() == "RUNNING"
+                and not self._plan_is_operators()):
             try:
                 engine.pause(defer=True)
                 pausing = True
@@ -1098,17 +1138,28 @@ class ClaudeAssistantWidget(QWidget):
             )
             return
         self._soft_stop_requested = True
+        self._soft_stop_pausing = pausing
         self._append_system_message(
             "Stopping after this step: the action in progress finishes and nothing new starts."
             + (" The plan pauses at its next checkpoint." if pausing else "")
         )
         self.input_field.setPlaceholderText("Stopping after this step...")
 
-    def _stop_now(self) -> None:
-        """Hard stop: abort the plan in the RunEngine and cancel the turn."""
+    def _stop_now(self, abort_operators_plan: bool = False) -> None:
+        """Hard stop: abort the plan in the RunEngine and cancel the turn.
+
+        A plan the operator started is aborted only with ``abort_operators_plan``.
+        """
         self._end_work_grant("Stop now was pressed")
         engine = self._engine()
-        if engine is not None and self._engine_state_name() in ("RUNNING", "PAUSED"):
+        plan_active = (engine is not None
+                       and self._engine_state_name() in ("RUNNING", "PAUSED"))
+        if plan_active and self._plan_is_operators() and not abort_operators_plan:
+            self._append_system_message(
+                f"The plan in the RunEngine was not started by {self.speaker_name} "
+                "and keeps running."
+            )
+        elif plan_active:
             try:
                 if engine.abort(reason="Stopped from the assistant panel"):
                     self._append_system_message("Plan aborted")
@@ -1116,6 +1167,7 @@ class ClaudeAssistantWidget(QWidget):
                 logger.warning("Assistant: plan abort failed: {}", exc)
                 self._append_error_message(f"Could not abort the plan: {exc}")
         self._soft_stop_requested = False
+        self._soft_stop_pausing = False
         if self._is_busy:
             self._cancel_query()
 
@@ -1124,7 +1176,21 @@ class ClaudeAssistantWidget(QWidget):
         if not self._soft_stop_requested:
             return
         self._soft_stop_requested = False
-        if self._engine_state_name() == "PAUSED":
+        pausing, self._soft_stop_pausing = self._soft_stop_pausing, False
+        state = self._engine_state_name()
+        if state == "PAUSED":
+            self._append_paused_plan_card()
+        elif pausing and state == "RUNNING":
+            # The pause was asked for but the plan has not reached its
+            # checkpoint yet (the last point is still finishing): keep watching.
+            self._pause_watch.start()
+
+    def _check_pause_reached(self) -> None:
+        state = self._engine_state_name()
+        if state == "RUNNING" and not self._is_busy:
+            return
+        self._pause_watch.stop()
+        if state == "PAUSED" and not self._is_busy:
             self._append_paused_plan_card()
 
     def _append_paused_plan_card(self) -> None:

@@ -98,6 +98,14 @@ async def decide(payload: dict, *, permission_manager: Any, require_approval: bo
     if not isinstance(args, dict):
         args = {}
 
+    # "Stop after this step": nothing new starts, whatever the tool and whatever
+    # the approval mode. agy takes no message mid-turn, so this refusal is also
+    # how the agent hears of it.
+    if getattr(permission_manager, "stop_after_step_requested", False):
+        from lightfall.claude.permission_manager import STOP_AFTER_STEP_MESSAGE
+
+        return _deny(STOP_AFTER_STEP_MESSAGE)
+
     if name == "call_mcp_tool":
         key = _server_key(args.get("ServerName"), server_keys)
         tool_name = args.get("ToolName")
