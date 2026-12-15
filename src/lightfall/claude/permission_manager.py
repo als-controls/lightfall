@@ -97,6 +97,8 @@ class PermissionManager(QObject):
         "Grep", "grep",
         "LS", "ls",
         "ListFiles", "list_files",
+        # Loads tool descriptions only; the tools it finds still ask.
+        "ToolSearch",
         # Qt inspection tools
         tool_id("qt", "screenshot"),
         tool_id("qt", "ui_snapshot"),
@@ -714,6 +716,7 @@ class PermissionManager(QObject):
         try:
             await asyncio.wait_for(event.wait(), timeout=self._human_wait(300))
         except TimeoutError:
+            self.permission_expired.emit(request_id)  # withdraw the card
             self._pending_questions.pop(request_id, None)
             self._pending_question_loops.pop(request_id, None)
             self._question_responses.pop(request_id, None)

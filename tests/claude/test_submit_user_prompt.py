@@ -456,3 +456,29 @@ def test_prompt_submitted_during_unprompted_turn_is_queued(w):
     assert w.submit_user_prompt("next") == "queued"
     w.agent.complete()
     assert w.agent.sent == ["next"]
+
+
+def test_question_card_is_withdrawn_when_it_expires(w):
+    q = {"question": "Proceed?", "header": "Go", "multiSelect": False,
+         "options": [{"label": "Yes", "description": ""}, {"label": "No", "description": ""}]}
+    w.submit_user_prompt("start")
+    w.agent.question_requested.emit("q9", [q])
+    assert "q9" in w._pending_question_widgets
+    w.agent.permission_expired.emit("q9")
+    assert w._pending_question_widgets == {}
+    assert w.submit_user_prompt("carry on") == "queued"  # sent or queued, not eaten by the card
+    assert w.agent.question_answers == []
+
+
+def test_toolsearch_is_auto_approved_and_question_timeout_withdraws_the_card():
+    import asyncio
+
+    from lightfall.claude.permission_manager import PermissionManager
+
+    pm = PermissionManager()
+    assert pm.is_auto_approved("ToolSearch") and not pm.is_auto_approved("Agent")
+    pm.max_human_wait_s = 0.05
+    expired = []
+    pm.permission_expired.connect(expired.append)
+    assert asyncio.run(pm.request_question([{"question": "q"}])) == (False, {})
+    assert len(expired) == 1
