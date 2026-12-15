@@ -1,6 +1,7 @@
 """Permission manager for coordinating tool approval between threads."""
 
 import asyncio
+import threading
 import uuid
 from typing import Any
 
@@ -51,6 +52,8 @@ class PermissionManager(QObject):
     permission_expired = Signal(str)
     question_requested = Signal(str, list)  # request_id, questions
     auto_approvals_changed = Signal(set)  # Current set of auto-approved tools
+    grant_changed = Signal(object)  # the session's work Grant (active or just ended), or None
+    work_approval_requested = Signal(str, dict)  # request_id, proposal view for the card
 
     # File-edit tools auto-approved when permission_mode == "acceptEdits"
     # (matches the Claude Agent SDK's own acceptEdits semantics).
@@ -139,6 +142,16 @@ class PermissionManager(QObject):
 
         # Pending permission requests
         self._stop_after_step = False
+        # Approved multi-step work (see lightfall.agents.work_grant). Checked on
+        # the worker thread, ended from the GUI thread: guard with a lock.
+        self._grant = None
+        self._grant_lock = threading.Lock()
+        self._grant_notes: dict[str, str] = {}  # request_id -> why a call is outside
+        #: async (plan_name, params) -> PlanPreview.to_dict(); None = the real one.
+        self.plan_previewer = None
+        self._pending_work: dict[str, asyncio.Event] = {}
+        self._pending_work_loops: dict[str, asyncio.AbstractEventLoop] = {}
+        self._work_responses: dict[str, tuple[bool, str]] = {}
         self._pending_requests: dict[str, asyncio.Event] = {}
         self._pending_loops: dict[str, asyncio.AbstractEventLoop] = {}
         self._responses: dict[str, tuple[bool, str]] = {}  # (allowed, message)
@@ -247,6 +260,7 @@ class PermissionManager(QObject):
         refused as well. Safe from any thread (a plain flag, read on the worker).
         """
         self._stop_after_step = True
+        self.end_grant("Stop after this step was pressed")
         for request_id in list(self._pending_requests.keys()):
             self._responses[request_id] = (False, STOP_AFTER_STEP_MESSAGE)
             loop = self._pending_loops.get(request_id)
@@ -260,6 +274,144 @@ class PermissionManager(QObject):
     def clear_stop_after_step(self) -> None:
         self._stop_after_step = False
 
+    # --- Approved multi-step work (plan-then-approve) ---
+
+    #: How long a plan preview may take before the call falls back to a card.
+    PLAN_PREVIEW_TIMEOUT_S = 60.0
+
+    _MOVE_TOOLS = frozenset({
+        tool_id("device_tools", "lightfall_move_motor"), "lightfall_move_motor"})
+    _SET_TOOLS = frozenset({
+        tool_id("device_tools", "lightfall_set_device"), "lightfall_set_device"})
+    _RUN_PLAN_TOOLS = frozenset({
+        tool_id("plan_tools", "lightfall_run_plan"), "lightfall_run_plan"})
+
+    @property
+    def active_grant(self):
+        """The grant in force, or None."""
+        grant = self._grant
+        return grant if grant is not None and grant.active() else None
+
+    def set_grant(self, grant) -> None:
+        """Put an approved grant in force (one per session; replaces any other)."""
+        self.end_grant("replaced by a newer approval")
+        with self._grant_lock:
+            self._grant = grant
+        self.grant_changed.emit(grant)
+
+    def end_grant(self, reason: str) -> bool:
+        """End the grant in force, if any. True if this call ended one."""
+        with self._grant_lock:
+            grant = self._grant
+            ended = grant is not None and grant.end(reason)
+        if ended:
+            self.grant_changed.emit(grant)
+        return bool(ended)
+
+    def grant_note(self, request_id: str) -> str:
+        """Why the call behind an approval card is outside the approved work ('' if n/a)."""
+        return self._grant_notes.get(request_id, "")
+
+    async def _grant_decision(self, tool_name: str, tool_input: Any):
+        """``Covered``, ``NotCovered`` or None (no grant / not a covered kind of tool).
+
+        Fails closed: any error here means the call is not covered and asks as usual.
+        """
+        from lightfall.agents.work_grant import Covered, NotCovered
+
+        grant = self._grant
+        if grant is None or grant.ended is not None:
+            return None
+        try:
+            args = tool_input if isinstance(tool_input, dict) else {}
+            preview = None
+            if tool_name in self._RUN_PLAN_TOOLS:
+                with self._grant_lock:
+                    first = grant.plan_bound(args.get("plan_name"))
+                if isinstance(first, NotCovered):
+                    self.grant_changed.emit(grant)
+                    return first
+                preview = await self._preview_for_grant(args)
+                if isinstance(preview, NotCovered):
+                    return preview
+            elif tool_name not in self._MOVE_TOOLS and tool_name not in self._SET_TOOLS:
+                return None
+            with self._grant_lock:
+                if tool_name in self._MOVE_TOOLS:
+                    decision = grant.check_move(args.get("name"), args.get("position"))
+                elif tool_name in self._SET_TOOLS:
+                    decision = grant.check_set(args.get("name"), args.get("value"))
+                else:
+                    decision = grant.check_plan(args.get("plan_name"), preview)
+                if isinstance(decision, Covered):
+                    grant.consume(decision)
+        except Exception as exc:  # noqa: BLE001 - the check must never allow by accident
+            from lightfall.utils.logging import logger
+
+            logger.warning("work grant check failed for {}: {}", tool_name, exc)
+            return NotCovered("the approved-work check could not be completed")
+        self.grant_changed.emit(grant)  # usage, or an expiry noticed just now
+        return decision
+
+    async def _preview_for_grant(self, args: dict):
+        """The plan's preview dict, or ``NotCovered`` if it cannot be had in time."""
+        from lightfall.agents.work_grant import NotCovered
+
+        previewer = self.plan_previewer
+        if previewer is None:
+            from lightfall.plugins.agents.plan_tools import preview_registered_plan
+
+            previewer = preview_registered_plan
+        plan_name = args.get("plan_name")
+        try:
+            return await asyncio.wait_for(
+                previewer(plan_name, args.get("params") or {}),
+                timeout=self.PLAN_PREVIEW_TIMEOUT_S,
+            )
+        except TimeoutError:
+            return NotCovered(f"plan {plan_name} took too long to preview")
+        except Exception as exc:  # noqa: BLE001
+            return NotCovered(f"plan {plan_name} could not be previewed: {exc}")
+
+    async def request_work_approval(self, view: dict[str, Any]) -> tuple[bool, str]:
+        """Show a work proposal card and wait for Approve / Decline.
+
+        Returns ``(approved, reason)``; ``reason`` is the user's words on a decline,
+        or why no answer came. Same plumbing as ``request_question``.
+        """
+        request_id = str(uuid.uuid4())
+        event = asyncio.Event()
+        self._pending_work[request_id] = event
+        self._pending_work_loops[request_id] = asyncio.get_running_loop()
+        self.work_approval_requested.emit(request_id, view)
+        try:
+            await asyncio.wait_for(event.wait(), timeout=300)
+        except TimeoutError:
+            return (False, "The user did not answer within 5 minutes")
+        finally:
+            self._pending_work.pop(request_id, None)
+            self._pending_work_loops.pop(request_id, None)
+        return self._work_responses.pop(request_id, (False, "No answer"))
+
+    def respond_to_work_approval(self, request_id: str, approved: bool,
+                                 reason: str = "") -> None:
+        """Answer a pending work proposal (from the card, on the GUI thread)."""
+        self._wake_work(request_id, (bool(approved), reason))
+
+    def has_pending_work_approval(self, request_id: str) -> bool:
+        return request_id in self._pending_work
+
+    def _wake_work(self, request_id: str, response: tuple[bool, str]) -> None:
+        event = self._pending_work.get(request_id)
+        loop = self._pending_work_loops.get(request_id)
+        if event is None or loop is None:
+            return
+        self._work_responses[request_id] = response
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            pass
+
     def cancel_all_pending(self) -> None:
         """Cancel all pending permission requests.
 
@@ -267,6 +419,9 @@ class PermissionManager(QObject):
         Called when the user cancels a query so pending approval
         dialogs don't block the cancellation.
         """
+        self.end_grant("the turn was cancelled")
+        for request_id in list(self._pending_work.keys()):
+            self._wake_work(request_id, (False, "Cancelled by the user"))
         for request_id in list(self._pending_requests.keys()):
             self._responses[request_id] = (False, "Query cancelled by user")
             loop = self._pending_loops.get(request_id)
@@ -315,8 +470,18 @@ class PermissionManager(QObject):
         if self.is_auto_approved(tool_name):
             return (True, "")
 
+        # Approved multi-step work: a call inside the envelope needs no card.
+        from lightfall.agents.work_grant import Covered, NotCovered
+
+        decision = await self._grant_decision(tool_name, tool_input)
+        if isinstance(decision, Covered):
+            self._record_permission(tool_name, True, "granted_by_proposal")
+            return (True, "")
+
         # Generate request ID
         request_id = str(uuid.uuid4())
+        if isinstance(decision, NotCovered):
+            self._grant_notes[request_id] = decision.reason
 
         # Create event for waiting
         loop = asyncio.get_running_loop()
@@ -341,6 +506,7 @@ class PermissionManager(QObject):
         finally:
             self._pending_requests.pop(request_id, None)
             self._pending_loops.pop(request_id, None)
+            self._grant_notes.pop(request_id, None)
             if not answered:
                 self._responses.pop(request_id, None)
                 self.permission_expired.emit(request_id)
