@@ -165,19 +165,28 @@ def test_endings():
     pm = _pm()
     grant = pm._grant
     assert pm.end_grant("revoked") is True and pm.end_grant("again") is False
-    assert pm.active_grant is None and grant.ended == "revoked"
+    assert pm.active_grant is None and grant.ended == "revoked" and pm._grant is None
     _, note = _ask(pm, MOVE, {"name": "sample_x", "position": 5}, answer=False)
     assert note == "" and len(pm.asked) == 1  # an ended grant is simply gone
 
     pm = _pm()
+    grant = pm._grant
     pm.request_stop_after_step()
-    assert pm._grant.ended == "Stop after this step was pressed"
+    assert grant.ended == "Stop after this step was pressed"
     assert _ask(pm, MOVE, {"name": "sample_x", "position": 5}) == (
         (False, STOP_AFTER_STEP_MESSAGE), None)
 
     pm = _pm()
+    grant = pm._grant
     pm.cancel_all_pending()
-    assert pm._grant.ended == "the turn was cancelled"
+    assert grant.ended == "the turn was cancelled"
+
+    pm = _pm()  # ran out of time unnoticed: still announced once, then gone
+    grant = pm._grant
+    grant.started -= 601
+    assert pm.active_grant is None and grant.ended == "its time limit passed"
+    assert pm.end_grant("the turn finished") is True and pm.changes[-1] is grant
+    assert grant.ended == "its time limit passed" and pm.end_grant("x") is False
 
     pm = _pm()
     old = pm._grant
@@ -189,15 +198,16 @@ def test_expiry_is_noticed_at_check_time():
     pm = _pm()
     pm._grant.started -= 601
     _, note = _ask(pm, MOVE, {"name": "sample_x", "position": 5}, answer=False)
-    assert "time limit" in note and pm.active_grant is None
+    assert "time limit" in note and pm.active_grant is None and pm._grant is None
     assert pm.changes[-1].ended == "its time limit passed"
 
 
 def test_grant_changed_fires_on_set_use_and_end():
     pm = _pm()
+    grant = pm._grant
     _ask(pm, MOVE, {"name": "sample_x", "position": 5})
     pm.end_grant("revoked")
-    assert len(pm.changes) == 3 and all(c is pm._grant for c in pm.changes)
+    assert len(pm.changes) == 3 and all(c is grant for c in pm.changes)
 
 
 def test_work_approval_round_trip_and_cancel():
@@ -219,3 +229,14 @@ def test_work_approval_round_trip_and_cancel():
     assert asyncio.run(run(lambda rid: pm.cancel_all_pending())) == (
         False, "Cancelled by the user")
     assert seen[0][1] == {"title": "t"}
+
+
+def test_unanswered_work_approval_expires_its_card():
+    pm = _pm(raw=None)
+    pm.WORK_APPROVAL_TIMEOUT_S = 0.05
+    seen, expired = [], []
+    pm.work_approval_requested.connect(lambda rid, view: seen.append(rid))
+    pm.permission_expired.connect(expired.append)
+    assert asyncio.run(pm.request_work_approval({})) == (
+        False, "The user did not answer in time")
+    assert expired == seen and len(seen) == 1

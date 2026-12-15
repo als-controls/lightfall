@@ -280,6 +280,8 @@ class PermissionManager(QObject):
 
     #: How long a plan preview may take before the call falls back to a card.
     PLAN_PREVIEW_TIMEOUT_S = 60.0
+    #: How long a work proposal card waits for an answer.
+    WORK_APPROVAL_TIMEOUT_S = 300.0
 
     _MOVE_TOOLS = frozenset({
         tool_id("device_tools", "lightfall_move_motor"), "lightfall_move_motor"})
@@ -302,13 +304,19 @@ class PermissionManager(QObject):
         self.grant_changed.emit(grant)
 
     def end_grant(self, reason: str) -> bool:
-        """End the grant in force, if any. True if this call ended one."""
+        """End the grant in force, if any, and let go of it. True if there was one.
+
+        A grant that ran out of time has already ended itself; this still announces
+        it (once) so its card is filed.
+        """
         with self._grant_lock:
             grant = self._grant
-            ended = grant is not None and grant.end(reason)
-        if ended:
+            self._grant = None
+            if grant is not None:
+                grant.end(reason)
+        if grant is not None:
             self.grant_changed.emit(grant)
-        return bool(ended)
+        return grant is not None
 
     def grant_note(self, request_id: str) -> str:
         """Why the call behind an approval card is outside the approved work ('' if n/a)."""
@@ -352,7 +360,11 @@ class PermissionManager(QObject):
 
             logger.warning("work grant check failed for {}: {}", tool_name, exc)
             return NotCovered("the approved-work check could not be completed")
-        self.grant_changed.emit(grant)  # usage, or an expiry noticed just now
+        if grant.ended is not None:  # an expiry noticed just now
+            with self._grant_lock:
+                if self._grant is grant:
+                    self._grant = None
+        self.grant_changed.emit(grant)  # usage, or the end
         return decision
 
     async def _preview_for_grant(self, args: dict):
@@ -387,9 +399,10 @@ class PermissionManager(QObject):
         self._pending_work_loops[request_id] = asyncio.get_running_loop()
         self.work_approval_requested.emit(request_id, view)
         try:
-            await asyncio.wait_for(event.wait(), timeout=300)
+            await asyncio.wait_for(event.wait(), timeout=self.WORK_APPROVAL_TIMEOUT_S)
         except TimeoutError:
-            return (False, "The user did not answer within 5 minutes")
+            self.permission_expired.emit(request_id)  # withdraw the card
+            return (False, "The user did not answer in time")
         finally:
             self._pending_work.pop(request_id, None)
             self._pending_work_loops.pop(request_id, None)
