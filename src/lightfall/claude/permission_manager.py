@@ -292,6 +292,8 @@ class PermissionManager(QObject):
         """
         self._stop_after_step = True
         self.end_grant("Stop after this step was pressed")
+        for request_id in list(self._pending_work.keys()):
+            self._wake_work(request_id, (False, STOP_AFTER_STEP_MESSAGE))
         for request_id in list(self._pending_requests.keys()):
             self._responses[request_id] = (False, STOP_AFTER_STEP_MESSAGE)
             loop = self._pending_loops.get(request_id)

@@ -315,3 +315,15 @@ def test_engine_abort_or_failure_ends_the_grant(monkeypatch):
     grant = pm._grant
     engine.sigException.emit(RuntimeError("x"))
     assert grant.ended == "a run failed" and pm._watched_engine is engine
+
+
+def test_stop_after_step_declines_a_waiting_proposal():
+    pm = _pm(raw=None)
+
+    async def run():
+        task = asyncio.ensure_future(pm.request_work_approval({"title": "t"}))
+        await asyncio.sleep(0.05)
+        pm.request_stop_after_step()
+        return await asyncio.wait_for(task, 2)
+
+    assert asyncio.run(run()) == (False, STOP_AFTER_STEP_MESSAGE)
