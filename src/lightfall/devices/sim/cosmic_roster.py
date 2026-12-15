@@ -49,6 +49,7 @@ def build(existing_ophyd: dict[str, Any]) -> list[dict[str, Any]]:
     x (m along the beam), z (synoptic row), shape}``; mock_roster turns
     them into DeviceInfo entries."""
     from ophyd.sim import SynAxis, SynSignal
+    from ophyd.utils import LimitError
 
     from lightfall.devices.model import DeviceCategory as C
 
@@ -93,6 +94,23 @@ def build(existing_ophyd: dict[str, Any]) -> list[dict[str, Any]]:
             return max(0.0, random.gauss(value, 0.004 * value + 0.5))
         return read
 
+    class _LiveSignal(SynSignal):
+        """A diode that reads live, like a real PV: every ``get``/``read``
+        recomputes the value from the beamline state. A plain SynSignal only
+        updates when triggered, so a read after a motor move returned the
+        value (and timestamp) of the last trigger."""
+
+        _refreshing = False
+
+        def get(self, **kwargs):
+            if not self._refreshing:  # put() notifies subscribers, which may read
+                self._refreshing = True
+                try:
+                    self.put(self._func())
+                finally:
+                    self._refreshing = False
+            return super().get(**kwargs)
+
     h0 = model.best_harmonic(745.0)
 
     # --- Source / front end --------------------------------------------
@@ -118,7 +136,7 @@ def build(existing_ophyd: dict[str, Any]) -> list[dict[str, Any]]:
     add("DIAG101", SimShutter(name="DIAG101", initial="open"),
         "DIAG101 paddle (closed = in the beam, blocks downstream)", C.SHUTTER,
         "Optics", ["diagnostic", "paddle"], at="DIAG101")
-    add("DIAG101_Diode", SynSignal(name="DIAG101_Diode", func=diode("DIAG101_Diode")),
+    add("DIAG101_Diode", _LiveSignal(name="DIAG101_Diode", func=diode("DIAG101_Diode")),
         "DIAG101 paddle photodiode (reads with the paddle in)", C.DETECTOR, "Optics",
         ["detector", "diode", "diagnostic"], at="DIAG101", z=0.7, units="nA", precision=1)
 
@@ -158,7 +176,7 @@ def build(existing_ophyd: dict[str, Any]) -> list[dict[str, Any]]:
     add("DIAG111", SimShutter(name="DIAG111", initial="open"),
         "DIAG111 paddle (closed = in the beam, blocks downstream)", C.SHUTTER,
         "Optics", ["diagnostic", "paddle"], at="DIAG111")
-    add("DIAG111_Diode", SynSignal(name="DIAG111_Diode", func=diode("DIAG111_Diode")),
+    add("DIAG111_Diode", _LiveSignal(name="DIAG111_Diode", func=diode("DIAG111_Diode")),
         "DIAG111 paddle photodiode (reads with the paddle in)", C.DETECTOR, "Optics",
         ["detector", "diode", "diagnostic"], at="DIAG111", z=0.7, units="nA", precision=1)
     add("XS111_hgap", axis("XS111_hgap", 68.0, egu="um"), "XS-111 exit slit horizontal gap",
@@ -171,7 +189,7 @@ def build(existing_ophyd: dict[str, Any]) -> list[dict[str, Any]]:
         C.MOTOR, "Optics", ["motor", "mirror", "optics"], at="M112", units="urad", precision=2)
 
     # --- Endstation ------------------------------------------------------
-    add("DIAG112_Diode", SynSignal(name="DIAG112_Diode", func=diode("DIAG112_Diode")),
+    add("DIAG112_Diode", _LiveSignal(name="DIAG112_Diode", func=diode("DIAG112_Diode")),
         "DIAG112 I0 mesh diode (incident intensity)", C.DETECTOR, "Endstation",
         ["detector", "diode", "i0", "normalization"], at="DIAG112", z=0.7,
         units="nA", precision=2)
@@ -187,9 +205,16 @@ def build(existing_ophyd: dict[str, Any]) -> list[dict[str, Any]]:
 
     class _CoupledLift(SynAxis):
         """Lifting drags sample_translate along by LIFT_TRANSLATE_COUPLING per
-        micron, like the real stage: plain lift scans let translate drift."""
+        micron, like the real stage: plain lift scans let translate drift.
+        Has soft limits, and refuses a move outside them."""
+
+        limits = model.SAMPLE_LIFT_LIMITS_UM
 
         def set(self, value, **kwargs):
+            low, high = self.limits
+            if not low <= float(value) <= high:
+                raise LimitError(f"sample_lift: {float(value):g} is outside its "
+                                 f"limits {low:g} to {high:g}")
             delta = float(value) - float(self.readback.get())
             translate.set(float(translate.readback.get()) + model.LIFT_TRANSLATE_COUPLING * delta)
             return super().set(value, **kwargs)
@@ -200,8 +225,8 @@ def build(existing_ophyd: dict[str, Any]) -> list[dict[str, Any]]:
     add("sample_rotate_steppertheta", axis("sample_rotate_steppertheta", delay=0.05, egu="deg"),
         "Sample theta (stepper)", C.MOTOR, "Sample Stage", ["motor", "sample", "rotation"],
         at="sample", z=-0.7, units="deg", precision=3)
-    detector = add("DetectorDiodeCurrent", SynSignal(name="DetectorDiodeCurrent",
-                                                     func=diode("DetectorDiodeCurrent")),
+    detector = add("DetectorDiodeCurrent", _LiveSignal(name="DetectorDiodeCurrent",
+                                                       func=diode("DetectorDiodeCurrent")),
                    "Direct-beam detector diode behind the sample", C.DETECTOR, "Endstation",
                    ["detector", "diode", "endstation"], at="detector", z=0.7,
                    units="nA", precision=1)

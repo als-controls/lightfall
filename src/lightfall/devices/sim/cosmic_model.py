@@ -77,6 +77,7 @@ PINHOLE_DIAMETER_UM = 50.0
 SAMPLE_LENGTH_UM = 5000.0  # along the beam
 SAMPLE_WIDTH_UM = 5000.0  # across the beam (sample_translate)
 LIFT_TRANSLATE_COUPLING = 0.15  # um of translate drift per um of lift moved
+SAMPLE_LIFT_LIMITS_UM = (-2000.0, 6000.0)  # sample_lift soft limits
 
 # --- Detection ------------------------------------------------------------
 ELECTRON = 1.602176634e-19
