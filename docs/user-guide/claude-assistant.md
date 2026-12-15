@@ -111,6 +111,52 @@ yourself — including the Sample Metadata dialog and the RunEngine queue. You
 keep the toolbar pause/stop/abort controls regardless of who started the run.
 ```
 
+### Approving multi-step work once
+
+Some jobs need many hardware actions: stepping a motor across the beam while
+reading a signal, a scan followed by a move to the peak, several scans in a row.
+Instead of asking for each one, the assistant can propose the whole job. One card
+appears with:
+
+- the steps, in plain words;
+- a table of the motors that may move: where each is now, the range it may move
+  within, its limits, the largest travel that range allows, and how many moves;
+- any settings that may change and the values allowed;
+- any registered plans that may run, and how many times;
+- a time limit, and warnings (a range close to a limit, a long travel).
+
+**✓ Approve** lets calls inside that envelope run without further prompts.
+**✗ Decline** asks for an optional reason, which is sent to the assistant so it
+can adjust and propose again. The ranges on the card cannot be edited; decline and
+say what you want instead.
+
+While the approval is in force the card stays above the input, showing how much
+has been used, the time left and a **Revoke** button. Lightfall checks every
+hardware call against the envelope before it runs:
+
+- A move, setting change or plan run inside the envelope runs without a prompt.
+  A plan is simulated first and is covered only if every motor it moves is listed
+  and stays inside its range.
+- Anything outside the envelope shows the normal approval prompt, with a line
+  saying why it is outside. Allowing it does not widen the approval.
+- Plans written as code (`lightfall_run_plan_code`), checkpoint restores, and
+  shutters, valves and high-voltage devices are never covered. They always ask.
+- All other tools behave as before.
+
+The approval ends, and the card moves into the chat as a record saying why, when:
+
+- the assistant's turn ends;
+- the time limit passes;
+- you press **Revoke**, **Cancel**, **Stop after this step** or **Stop now**;
+- a hardware step fails, or a run is aborted or fails.
+
+After that, hardware calls ask one at a time again until you approve a new
+proposal. Each approval writes two logbook entries, tagged `approved-work`: one
+when you approve (steps and envelope) and one when it ends (what was used and why
+it ended).
+
+Proposals are not offered under the `bypassPermissions` mode, where nothing asks.
+
 ### Permission modes
 
 **File → Settings → Assistant → Permission Mode** adjusts the gate:

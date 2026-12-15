@@ -66,6 +66,15 @@ where), which detectors, how many points, roughly how long, and anything the
 preview warned about. Then submit with a one-sentence `reason` if the run tool
 takes one. If anything in step 2 needed a decision from the user, wait for it.
 
+### Plans inside approved work
+
+If the user approved multi-step work (`lightfall_propose_work`) that lists a
+registered plan, each `lightfall_run_plan` call is simulated by Lightfall before
+it starts and runs without a card only if every motor it moves is in the approved
+envelope and stays inside its range. This checklist still applies: preview the plan
+yourself first, and keep its range inside what was approved. A run outside the
+envelope asks the user and does not widen the approval.
+
 ### Rehearsal on a replica
 
 If the session has a Prelude replica or simulated devices available instead of

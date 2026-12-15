@@ -23,7 +23,7 @@ BACKEND_KINDS = ("claude-code", "agy")
 #: Always-on tool servers a spec may keep with ``lightfall.builtin_tools``. "ui" is the
 #: agent UI surface alone (ui_snapshot/ui_act/ui_wait + screenshot); "qt" is the whole
 #: qt server (surface, controller, logs, diagnostics).
-BUILTIN_TOOL_GROUPS = ("qt", "ui", "bus", "skills", "content", "github")
+BUILTIN_TOOL_GROUPS = ("qt", "ui", "bus", "skills", "content", "github", "work")
 
 
 class AgentSpecError(ValueError):

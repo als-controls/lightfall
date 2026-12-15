@@ -258,6 +258,13 @@ class ClaudeCodeBackend:
                 yield ev
             for ev in self._subagent_results(msg):
                 yield ev
+            # Tool results come back to the model inside user messages.
+            if isinstance(msg.content, list):
+                for block in msg.content:
+                    if isinstance(block, ToolResultBlock):
+                        yield ToolResultEvent(
+                            block.tool_use_id,
+                            {"content": block.content, "is_error": bool(block.is_error)})
             if _is_prompt_echo(msg):
                 # --replay-user-messages echo: one of our prompts joined the
                 # conversation (as its own turn, or mid-turn into a running one).

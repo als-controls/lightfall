@@ -81,6 +81,11 @@ class Story(BaseModel):
     touches: Touches = Touches()
     agents: Agents = Agents()
     sim: Sim = Sim()
+    #: "none": the assistant session runs without approval prompts (nobody to answer).
+    #: "operator" (--inject runs on the simulated beamline): prompts are on and the
+    #: operator allows each one; the trace records every per-call prompt as an
+    #: ``approval`` event and every multi-step work proposal as a ``proposal`` event.
+    approvals: Literal["none", "operator"] = "none"
     #: "ui": the actor operates the window. "assistant": the story is about the
     #: assistant (the actor talks to it, or it is prompted directly with --inject).
     driver: Literal["ui", "assistant"] = "ui"

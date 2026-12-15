@@ -29,6 +29,7 @@ from lightfall.claude.voice_queue import VoiceQueue, VoiceQueueStrip
 from lightfall.claude.widgets.permission_request import PermissionRequestWidget
 from lightfall.claude.widgets.question_request import QuestionRequestWidget
 from lightfall.claude.widgets.task_card import TaskCard
+from lightfall.claude.widgets.work_proposal import WorkProposalWidget
 from lightfall.ui.preferences.claude_settings import ClaudeSettingsProvider
 from lightfall.ui.theme import scaled_pt
 from lightfall.utils.crash_diagnostics import gui_thread_only
@@ -307,6 +308,10 @@ class ClaudeAssistantWidget(QWidget):
         self._pending_permission_widgets: dict[str, PermissionRequestWidget] = {}
         # request_id -> QuestionRequestWidget
         self._pending_question_widgets: dict[str, QuestionRequestWidget] = {}
+        # Work proposal cards waiting for an answer (or, once approved, for their
+        # grant), and the card of the approval in force (docked until it ends).
+        self._work_cards: dict[str, WorkProposalWidget] = {}
+        self._active_work_card: WorkProposalWidget | None = None
         # block_id -> _StreamingBubble for in-progress streamed text/thinking.
         self._streaming_bubbles: dict[str, _StreamingBubble] = {}
         # task_id -> TaskCard
@@ -576,6 +581,12 @@ class ClaudeAssistantWidget(QWidget):
         if self._require_approval:
             self.agent.permission_requested.connect(self._on_permission_requested)
             self.agent.permission_expired.connect(self._on_permission_expired)
+            # Work proposals (plan-then-approve); absent on older or fake agents.
+            for name, slot in (("work_approval_requested", self._on_work_approval_requested),
+                               ("grant_changed", self._on_grant_changed)):
+                signal = getattr(self.agent, name, None)
+                if signal is not None:
+                    signal.connect(slot)
 
         # Partial streaming
         self.agent.partial_block_started.connect(self._on_partial_block_started)
@@ -749,6 +760,7 @@ class ClaudeAssistantWidget(QWidget):
 
     def _stop_now(self) -> None:
         """Hard stop: abort the plan in the RunEngine and cancel the turn."""
+        self._end_work_grant("Stop now was pressed")
         engine = self._engine()
         if engine is not None and self._engine_state_name() in ("RUNNING", "PAUSED"):
             try:
@@ -833,6 +845,11 @@ class ClaudeAssistantWidget(QWidget):
         for widget in self._pending_question_widgets.values():
             widget.deleteLater()
         self._pending_question_widgets.clear()
+        for card in [*self._work_cards.values(), self._active_work_card]:
+            if card is not None:
+                card.deleteLater()
+        self._work_cards.clear()
+        self._active_work_card = None
         # Clear any in-progress streaming bubbles
         self._streaming_bubbles.clear()
         # Verbose fragments were children of the chat layout (deleted above)
@@ -983,7 +1000,8 @@ class ClaudeAssistantWidget(QWidget):
 
     def _can_send_now(self) -> bool:
         """Idle: no turn running or cancelling, and no permission card waiting."""
-        return not self._is_busy and not self._pending_permission_widgets
+        return (not self._is_busy and not self._pending_permission_widgets
+                and not getattr(self, "_work_cards", None))
 
     def _drain_voice_queue(self) -> None:
         """Send the next queued prompt, if not paused or held and the session is idle."""
@@ -1583,7 +1601,9 @@ class ClaudeAssistantWidget(QWidget):
         self._pending_tool_names[request_id] = tool_name
 
         # Create permission widget
-        widget = PermissionRequestWidget(request_id, tool_name, tool_input)
+        manager = getattr(self.agent, "permission_manager", None)
+        note = manager.grant_note(request_id) if hasattr(manager, "grant_note") else ""
+        widget = PermissionRequestWidget(request_id, tool_name, tool_input, note=note)
         widget.allowed.connect(self._on_permission_allowed)
         widget.denied.connect(self._on_permission_denied)
 
@@ -1654,6 +1674,10 @@ class ClaudeAssistantWidget(QWidget):
     def _on_permission_expired(self, request_id: str) -> None:
         """A request ended unanswered (timed out or cancelled): withdraw its card."""
         tool_name = self._pending_tool_names.get(request_id)
+        if request_id in getattr(self, "_work_cards", {}):
+            self._append_system_message("✗ Work proposal expired unanswered")
+            self._remove_work_card(request_id)
+            return
         if request_id not in self._pending_permission_widgets:
             return
         display_name = self._format_tool_name(tool_name) if tool_name else "tool"
@@ -1673,11 +1697,12 @@ class ClaudeAssistantWidget(QWidget):
             widget.deleteLater()
 
         # Hide container if no more pending approvals or questions
+        if not self._has_docked_cards():
+            self._permission_container.hide()
         if (
             not self._pending_permission_widgets
             and not self._pending_question_widgets
         ):
-            self._permission_container.hide()
             # Update placeholder to show working state
             self.input_field.setPlaceholderText(f"{self.speaker_name} is working...")
         # A card resolved while idle may have been the only thing holding the queue.
@@ -1694,6 +1719,104 @@ class ClaudeAssistantWidget(QWidget):
             self._cleanup_permission_widget(request_id)
         for request_id in list(getattr(self, "_pending_question_widgets", {})):
             self._cleanup_question_widget(request_id)
+        # Proposals nobody answered go too; the card of work that was approved
+        # stays (docked while in force, then in the chat as the record).
+        for request_id in list(getattr(self, "_work_cards", {})):
+            self._remove_work_card(request_id)
+
+    def _has_docked_cards(self) -> bool:
+        return bool(
+            self._pending_permission_widgets
+            or self._pending_question_widgets
+            or getattr(self, "_work_cards", None)
+            or getattr(self, "_active_work_card", None) is not None
+        )
+
+    # --- Work proposals (plan-then-approve) ---
+
+    @Slot(str, dict)
+    def _on_work_approval_requested(self, request_id: str, view: dict) -> None:
+        """Show a multi-step work proposal for one approval."""
+        card = WorkProposalWidget(request_id, view)
+        card.approved.connect(self._on_work_approved)
+        card.declined.connect(self._on_work_declined)
+        card.revoke_requested.connect(
+            lambda _rid: self._end_work_grant("revoked by the user"))
+        card.expired.connect(lambda _rid: self._end_work_grant("its time limit passed"))
+        self._work_cards[request_id] = card
+        self._permission_layout.addWidget(card)
+        self._permission_container.show()
+        self.input_field.setPlaceholderText("Awaiting approval: proposed work")
+        self._append_system_message(
+            f"{self.speaker_name} proposes work for one approval: {view.get('title', '')}")
+        self.approval_needed.emit(request_id, "lightfall_propose_work", view)
+        card.setFocus()
+
+    def _on_work_approved(self, request_id: str) -> None:
+        card = self._work_cards.get(request_id)
+        respond = getattr(self.agent, "respond_to_work_approval", None)
+        if callable(respond):
+            respond(request_id, True, "")
+        title = card.view.get("title", "") if card is not None else ""
+        self._append_system_message(f"✓ Approved work: {title}")
+        self.approval_resolved.emit(request_id, True)
+        self.input_field.setPlaceholderText(f"{self.speaker_name} is working...")
+
+    def _on_work_declined(self, request_id: str, reason: str) -> None:
+        card = self._work_cards.get(request_id)
+        respond = getattr(self.agent, "respond_to_work_approval", None)
+        if callable(respond):
+            respond(request_id, False, reason)
+        title = card.view.get("title", "") if card is not None else ""
+        self._append_system_message(
+            f"✗ Declined work: {title}" + (f" ({reason})" if reason else ""))
+        self.approval_resolved.emit(request_id, False)
+        self._remove_work_card(request_id)
+        self.input_field.setPlaceholderText(f"{self.speaker_name} is working...")
+
+    def _remove_work_card(self, request_id: str) -> None:
+        card = self._work_cards.pop(request_id, None)
+        if card is not None:
+            self._permission_layout.removeWidget(card)
+            card.deleteLater()
+        if not self._has_docked_cards():
+            self._permission_container.hide()
+        self._drain_voice_queue()
+
+    def _end_work_grant(self, reason: str) -> None:
+        end = getattr(self.agent, "end_work_grant", None)
+        if callable(end):
+            end(reason)
+
+    @Slot(object)
+    def _on_grant_changed(self, grant) -> None:
+        """A grant came into force, was used, or ended: keep its card in step."""
+        if grant is None:
+            return
+        active = self._active_work_card
+        if active is not None and active.grant is grant:
+            if grant.ended is None:
+                active.refresh()
+                return
+            # Ended: the card leaves the dock and stays in the chat as the record.
+            active.set_ended()
+            self._active_work_card = None
+            self._permission_layout.removeWidget(active)
+            self._add_widget(active)
+            self._append_system_message(f"Approved work ended: {grant.ended}")
+            if not self._has_docked_cards():
+                self._permission_container.hide()
+            return
+        if grant.ended is not None:
+            return  # a grant we never showed (or already filed)
+        # A new grant: it belongs to the card the user just approved.
+        for request_id, card in list(self._work_cards.items()):
+            if card.state == "approved":
+                del self._work_cards[request_id]
+                card.set_grant(grant)
+                self._active_work_card = card
+                self._drain_voice_queue()
+                return
 
     @Slot(str, list)
     def _on_question_requested(
@@ -1726,10 +1849,7 @@ class ClaudeAssistantWidget(QWidget):
             self._permission_layout.removeWidget(widget)
             widget.deleteLater()
         # Hide the container only if nothing else is using it.
-        if (
-            not self._pending_permission_widgets
-            and not self._pending_question_widgets
-        ):
+        if not self._has_docked_cards():
             self._permission_container.hide()
 
     def _format_tool_name(self, name: str) -> str:

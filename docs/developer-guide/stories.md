@@ -174,6 +174,7 @@ sim: {seed: a}
 | `agents` | Agent specs for `actor`, `verifier`, `assistant`. Defaults: `story-actor`, `story-verifier`, `lightfall`. |
 | `repeat`, `timeout_s` | Runs per invocation; per-run time limit. |
 | `max_turns` | Turn limit per prompt for the assistant session with `--inject` (otherwise its spec, then Settings). |
+| `approvals` | `none` (default): the assistant session runs without approval prompts. `operator` (`--inject`, headless): prompts are on and the operator allows each one; see the `approval` and `proposal` events below. |
 
 ### Checks
 
@@ -193,7 +194,11 @@ Event kinds in the trace include:
 - `actor_tool` and `assistant_tool` (named by the tool);
 - `assistant_subagent_result` (what a subagent reported back);
 - `toast`;
-- `dialog_opened` and `dialog_closed`.
+- `dialog_opened` and `dialog_closed`;
+- with `approvals: operator`: `approval` (a per-call approval prompt, named by the tool;
+  `outside` says why the call fell outside approved work, if any was in force), `proposal`
+  (a multi-step work proposal, named by its title, with its `steps`, `envelope` and
+  `motors`) and `grant_ended` (named by the reason an approval ended, with `used`).
 
 A subagent the assistant starts with the Agent (Task) tool counts as the assistant. Its tool
 calls are `assistant_tool` events with `via` set to the subagent type, so a check such as

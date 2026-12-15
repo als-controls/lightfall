@@ -24,6 +24,7 @@ from lightfall.agents.content_tools import CONTENT_ALLOWED_TOOLS, create_content
 from lightfall.agents.github_tools import GITHUB_ALLOWED_TOOLS, create_github_tools_server
 from lightfall.agents.skill_tools import SKILLS_ALLOWED_TOOLS, create_skill_tools_server
 from lightfall.agents.tooling import ToolServer, tool_id
+from lightfall.agents.work_tools import WORK_ALLOWED_TOOLS, create_work_tools_server
 from lightfall.claude._internal.worker import PersistentClaudeWorker
 from lightfall.claude._session_assembly import collect_tool_servers
 from lightfall.claude.permission_manager import PermissionManager
@@ -313,6 +314,8 @@ class QtClaudeAgent(QObject):
     permission_requested = Signal(str, str, dict)  # request_id, tool_name, tool_input
     permission_expired = Signal(str)  # request_id: ended unanswered, drop its card
     question_requested = Signal(str, list)  # request_id, questions
+    work_approval_requested = Signal(str, dict)  # request_id, proposal view
+    grant_changed = Signal(object)  # the session's work Grant (active or just ended)
     # Partial streaming
     partial_block_started = Signal(str, str)
     partial_text = Signal(str, str)
@@ -420,6 +423,12 @@ class QtClaudeAgent(QObject):
         self._permission_manager.question_requested.connect(
             self.question_requested.emit
         )
+        self._permission_manager.work_approval_requested.connect(
+            self.work_approval_requested.emit
+        )
+        self._permission_manager.grant_changed.connect(self.grant_changed.emit)
+        self._recorded_grant = None  # the grant whose approval is in the logbook
+        self._permission_manager.grant_changed.connect(self._record_grant)
         if require_approval:
             # Forward standard permission requests to our signal
             self._permission_manager.permission_requested.connect(
@@ -500,6 +509,15 @@ class QtClaudeAgent(QObject):
             )))
             allowed_tools.extend(GITHUB_ALLOWED_TOOLS)
 
+        # The work server lets the agent propose a multi-step hardware procedure for
+        # one approval (a card in chat). Only where calls ask at all.
+        if kept("work") and require_approval:
+            tool_servers.append(("work", create_work_tools_server(
+                permission_manager=self._permission_manager,
+                agent_name=self._approval_agent_name,
+            )))
+            allowed_tools.extend(WORK_ALLOWED_TOOLS)
+
         # Session-only servers from the caller (e.g. a story verifier's evidence tools).
         for name, server, approved in extra_tool_servers:
             tool_servers.append((name, server))
@@ -577,6 +595,10 @@ class QtClaudeAgent(QObject):
         self.query_completed.connect(self._clear_stop_after_step)
         self.query_cancelled.connect(self._clear_stop_after_step)
         self.error_occurred.connect(self._clear_stop_after_step)
+        # Approved multi-step work never outlives the turn it was approved in.
+        self.query_completed.connect(lambda *_: self.end_work_grant("the turn finished"))
+        self.query_cancelled.connect(lambda *_: self.end_work_grant("the turn was cancelled"))
+        self.error_occurred.connect(lambda *_: self.end_work_grant("the turn ended in an error"))
         self._current_session_id: str | None = None
         self._project_cwd = project_cwd
 
@@ -713,6 +735,10 @@ class QtClaudeAgent(QObject):
             if hasattr(self._worker, name):  # the legacy worker lacks them
                 getattr(self._worker, name).connect(getattr(self, name))
         self._worker.tool_result.connect(self.tool_result)
+        # Approved multi-step work ends when one of its hardware steps fails.
+        if hasattr(self._worker, "tool_call_detail"):
+            self._worker.tool_call_detail.connect(self._note_tool_call)
+        self._worker.tool_result.connect(self._note_tool_result)
         self._worker.error_occurred.connect(self.error_occurred)
         self._worker.query_completed.connect(self.query_completed)
         self._worker.query_cancelled.connect(self.query_cancelled)
@@ -817,6 +843,9 @@ class QtClaudeAgent(QObject):
                 exceed the 5 s exit watchdog, whose forced os._exit() then
                 tears the process down mid-flight (0xC0000005).
         """
+        manager = getattr(self, "_permission_manager", None)
+        if manager is not None:
+            manager.end_grant("the session was stopped")
         if self._worker and self._worker.isRunning():
             self._worker.stop()
             if wait_ms <= 0:
@@ -869,6 +898,48 @@ class QtClaudeAgent(QObject):
             self._worker.send_query(STOP_AFTER_STEP_NOTE)
         return True
 
+    def _note_tool_call(self, name: str, tool_input: dict, tool_use_id: str, _parent: str) -> None:
+        manager = getattr(self, "_permission_manager", None)
+        if manager is not None:
+            manager.note_tool_call(tool_use_id, name, tool_input)
+
+    def _note_tool_result(self, tool_use_id: str, payload: dict) -> None:
+        manager = getattr(self, "_permission_manager", None)
+        if manager is not None:
+            manager.note_tool_result(tool_use_id, payload)
+
+    def _record_grant(self, grant) -> None:
+        """Logbook: one entry when work is approved, one when that approval ends.
+
+        A bound slot, so it runs on this object's (GUI) thread whichever thread the
+        manager emitted from. Never raises: records must not disturb the approval.
+        """
+        try:
+            from lightfall.agents import work_records
+
+            if grant is None:
+                return
+            if grant.ended is None:
+                if self._recorded_grant is not grant:
+                    self._recorded_grant = grant
+                    work_records.log_approved(grant, agent=self._approval_agent_name())
+            elif self._recorded_grant is grant:
+                self._recorded_grant = None
+                work_records.log_ended(grant)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("work grant record failed: {}", exc)
+
+    def end_work_grant(self, reason: str) -> bool:
+        """End the approved multi-step work in force, if any (see ``work_grant``)."""
+        manager = getattr(self, "_permission_manager", None)
+        return bool(manager is not None and manager.end_grant(reason))
+
+    def respond_to_work_approval(self, request_id: str, approved: bool,
+                                 reason: str = "") -> None:
+        """Answer a pending work proposal card."""
+        if self._permission_manager:
+            self._permission_manager.respond_to_work_approval(request_id, approved, reason)
+
     def _clear_stop_after_step(self, *_args) -> None:
         manager = self.permission_manager
         if manager is not None:
@@ -897,6 +968,7 @@ class QtClaudeAgent(QObject):
         Returns:
             True if a cancellation was requested, False if no query was running.
         """
+        self.end_work_grant("the turn was cancelled")
         if self._worker and self._worker.isRunning():
             return self._worker.cancel_current_query()
         return False

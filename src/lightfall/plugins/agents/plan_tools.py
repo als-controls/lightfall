@@ -1024,3 +1024,30 @@ messages would act on hardware here too. Never write such plans.""",
             create_user_plan, list_plans, run_plan, run_plan_code, preview_plan_tool,
             get_user_plan, delete_user_plan,
         ]
+
+
+def build_registered_plan(plan_name: str, params: dict | None = None):
+    """A generator for a registered plan, device names resolved, exactly as
+    ``lightfall_run_plan`` builds it. Raises :class:`PlanBuildError`."""
+    return PlanToolsAgent()._registered_plan(plan_name, params or {})
+
+
+async def preview_registered_plan(plan_name: str, params: dict | None = None) -> dict[str, Any]:
+    """Simulate a registered plan (no hardware moves) and return ``PlanPreview.to_dict()``.
+
+    Used to check a ``lightfall_run_plan`` call against approved work before it runs.
+    Raises if the session may not run plans or the plan cannot be built.
+    """
+    import asyncio
+
+    from lightfall.acquire.plans.preview import preview_plan
+    from lightfall.auth.engine_guard import agent_denial
+
+    if denied := agent_denial():
+        raise PermissionError(denied)
+
+    def _build_and_preview():
+        return preview_plan(build_registered_plan(plan_name, params)).to_dict()
+
+    # Device reads may block on CA; keep them off the agent's loop.
+    return await asyncio.to_thread(_build_and_preview)
