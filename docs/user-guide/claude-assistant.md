@@ -95,9 +95,13 @@ The **+** button left of the input adds context to the message you are writing:
   at the moment you pick it.
 - **Image or file…** from disk. Images are sent as pictures. Text files (logs, scripts,
   CSV; up to 200 kB) are sent as their text. Other files, such as HDF5 data, cannot be
-  attached; point the assistant at the run instead.
+  attached; attach the run instead.
 - **Device…** from the catalog: its name, type, class and PV prefix, so the assistant
   knows exactly which one you mean. It still reads the current value itself.
+- **Run…** from the data catalog: pick one of the twenty most recent runs. The assistant
+  gets its uid, plan, time, status, motors and detectors, and fetches the data itself
+  when it needs it. The list loads in the background, so the window stays responsive on
+  a slow catalog.
 
 You can also drop files onto the input, paste an image from the clipboard, and type
 **@** to pick a device by name; a device you mention this way is attached for you.

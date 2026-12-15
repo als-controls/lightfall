@@ -1,6 +1,7 @@
 """Attachments for the assistant's input: the chip row, and makers for each kind."""
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import qtawesome as qta
@@ -33,7 +34,8 @@ from lightfall.ui.theme import scaled_pt
 MAX_IMAGE_DIM = 1568
 
 _ICONS = {"image": "mdi6.image-outline", "text": "mdi6.file-document-outline",
-          "device": "mdi6.chip"}
+          "device": "mdi6.chip", "run": "mdi6.chart-line"}
+RECENT_RUNS = 20
 
 
 # --- makers --------------------------------------------------------------------------------
@@ -93,6 +95,76 @@ def catalog_devices() -> list:
                       key=lambda d: d.name.lower())
     except Exception:  # noqa: BLE001 - no catalog yet (tests, early startup)
         return []
+
+
+def fetch_recent_runs(limit: int = RECENT_RUNS) -> list[dict]:
+    """The newest runs in the data catalog, newest first. Blocks on the network:
+    call it off the GUI thread. AttachmentError when the catalog cannot be read."""
+    from lightfall.plugins.agents.engine_tools import _recent_runs
+    from lightfall.services.tiled_service import TiledService
+
+    service = TiledService.get_instance()
+    client = service.client if service.is_connected else None
+    if client is None:
+        raise AttachmentError("The data catalog is not connected")
+    runs = []
+    try:
+        for run in _recent_runs(client, limit):
+            metadata = run.metadata
+            start = metadata.get("start", {}) or {}
+            stop = metadata.get("stop", {}) or {}
+            if not start.get("uid"):
+                continue
+            runs.append({
+                "uid": str(start["uid"]),
+                "plan_name": str(start.get("plan_name") or "unknown"),
+                "scan_id": start.get("scan_id"),
+                "time": start.get("time"),
+                "exit_status": str(stop.get("exit_status") or "still running"),
+                "num_points": (stop.get("num_events") or {}).get("primary"),
+                "motors": [str(m) for m in start.get("motors") or []],
+                "detectors": [str(d) for d in start.get("detectors") or []],
+            })
+    except AttachmentError:
+        raise
+    except Exception as e:  # noqa: BLE001 - any catalog/network failure reads the same
+        raise AttachmentError(f"The data catalog could not be read: {e}") from e
+    return runs
+
+
+def _when(timestamp, fmt: str) -> str:
+    try:
+        return datetime.fromtimestamp(float(timestamp)).strftime(fmt)
+    except (TypeError, ValueError, OSError, OverflowError):
+        return "?"
+
+
+def run_title(run: dict) -> str:
+    """One line for a run in the picker."""
+    parts = [_when(run.get("time"), "%b %d %H:%M"), run.get("plan_name", "unknown")]
+    if run.get("scan_id") is not None:
+        parts.append(f"#{run['scan_id']}")
+    if run.get("num_points") is not None:
+        parts.append(f"{run['num_points']} points")
+    parts.append(str(run.get("exit_status", "")))
+    return "  ".join(p for p in parts if p) + f"  ({str(run.get('uid', ''))[:8]})"
+
+
+def run_attachment(run: dict) -> Attachment:
+    """A run by reference: enough for the assistant to fetch its data itself."""
+    plan = run.get("plan_name", "unknown")
+    scan = f" (scan_id {run['scan_id']})" if run.get("scan_id") is not None else ""
+    points = f"; {run['num_points']} points" if run.get("num_points") is not None else ""
+    lines = [f"Run {run['uid']}", f"Plan: {plan}{scan}",
+             f"Started: {_when(run.get('time'), '%Y-%m-%d %H:%M:%S')}; "
+             f"exit status: {run.get('exit_status', 'unknown')}{points}"]
+    if run.get("motors"):
+        lines.append("Motors: " + ", ".join(run["motors"]))
+    if run.get("detectors"):
+        lines.append("Detectors: " + ", ".join(run["detectors"]))
+    lines.append("Use your run tools with this uid to get its data.")
+    number = f" #{run['scan_id']}" if run.get("scan_id") is not None else ""
+    return Attachment("run", f"{plan}{number} ({run['uid'][:8]})", text="\n".join(lines))
 
 
 # --- chips ---------------------------------------------------------------------------------
@@ -219,3 +291,46 @@ class DevicePicker(QDialog):
         if item is None:
             return None
         return next((d for d in self._devices if d.name == item.text()), None)
+
+
+class RunPicker(QDialog):
+    """Pick one recent run. Opens at once; the list fills when ``set_runs`` is called."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Add a run")
+        self._runs: list[dict] = []
+        layout = QVBoxLayout(self)
+        self.status = QLabel("Loading recent runs…")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.list = QListWidget()
+        self.list.setAccessibleName("Recent runs")
+        self.list.itemDoubleClicked.connect(lambda _item: self.accept())
+        layout.addWidget(self.list)
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        layout.addWidget(self.buttons)
+        self.resize(520, 420)
+
+    def set_runs(self, runs: list[dict]) -> None:
+        self._runs = list(runs)
+        self.list.clear()
+        for run in self._runs:
+            self.list.addItem(run_title(run))
+        if self._runs:
+            self.list.setCurrentRow(0)
+            self.status.setText("Newest first.")
+        else:
+            self.status.setText("The data catalog has no runs yet.")
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self._runs))
+
+    def set_error(self, message: str) -> None:
+        self.status.setText(message)
+
+    def selected(self) -> dict | None:
+        row = self.list.currentRow()
+        return self._runs[row] if 0 <= row < len(self._runs) else None
