@@ -34,6 +34,13 @@ tool call in progress) and adjusts, and the chat shows it as *You · steering*.
 it when the turn ends. **Cancel** stops the turn. With the agy backend a
 message cannot join a running turn, so Enter queues it as well.
 
+A prompt spoken through the voice plugin follows the same rule as Enter: while
+the assistant works it joins the running turn. It waits in the queue strip
+instead when the backend cannot take it, when a permission or work approval
+card is waiting, while a cancel settles, or when other prompts are already
+queued (so it does not overtake them). A spoken answer to a question card
+still goes to the card.
+
 ### Stopping
 
 While the assistant works there are three ways to stop it:

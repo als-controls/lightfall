@@ -630,6 +630,7 @@ class ClaudeAssistantWidget(QWidget):
 
         # Track busy state for button toggling
         self._is_busy = False
+        self._accepting_input = True
         # Store default placeholder for restoration
         self._default_placeholder = (
             f"Hi {self.speaker_name}, Tell me about Lightfall...  (Shift+Enter for a new line)"
@@ -1314,7 +1315,7 @@ class ClaudeAssistantWidget(QWidget):
 
     def submit_user_prompt(
         self, text: str, *, source: str = "voice"
-    ) -> Literal["answered", "sent", "queued", "ignored"]:
+    ) -> Literal["answered", "sent", "steered", "queued", "ignored"]:
         """Submit ``text`` as a user prompt without touching the input field.
 
         - ``"ignored"``: ``text`` is blank, or a question card is showing but
@@ -1325,6 +1326,8 @@ class ClaudeAssistantWidget(QWidget):
           question of the oldest one (whether or not that completed the card).
         - ``"sent"``: the session was idle (not cancelling, no permission card,
           nothing queued), so a turn started with ``text``.
+        - ``"steered"``: a turn is running and can take a message (see
+          ``_can_steer_now``); ``text`` joined it, as a typed Enter would.
         - ``"queued"``: otherwise; it waits in ``voice_queue``.
         """
         text = text.strip()
@@ -1339,6 +1342,10 @@ class ClaudeAssistantWidget(QWidget):
         if self._can_send_now() and (queue is None or len(queue) == 0):
             self._send_prompt(text)
             return "sent"
+        if self._can_steer_now():
+            self._send_steering(text)
+            logger.debug("Assistant: {} prompt steered the running turn", source)
+            return "steered"
         if queue is None:
             return "ignored"
         queue.push(text)
@@ -1349,6 +1356,22 @@ class ClaudeAssistantWidget(QWidget):
         """Idle: no turn running or cancelling, and no permission card waiting."""
         return (not self._is_busy and not self._pending_permission_widgets
                 and not getattr(self, "_work_cards", None))
+
+    def _can_steer_now(self) -> bool:
+        """A prompt that arrives now may join the running turn.
+
+        Not while a cancel settles or a permission or work card waits: the turn
+        is stopped there, and a spoken word may be meant for the card. Not past
+        prompts already waiting either, so nothing overtakes them.
+        """
+        queue = self.voice_queue
+        return bool(
+            self._is_busy and self._accepting_input
+            and not self._pending_permission_widgets
+            and not getattr(self, "_work_cards", None)
+            and (queue is None or (len(queue) == 0 and not queue.held))
+            and self._can_steer()
+        )
 
     def _drain_voice_queue(self) -> None:
         """Send the next queued prompt, if not paused or held and the session is idle."""
@@ -1712,6 +1735,7 @@ class ClaudeAssistantWidget(QWidget):
                 cancel settles.
         """
         self._is_busy = busy
+        self._accepting_input = accept_input
 
         if busy:
             # Show status as placeholder; the input stays live for steering
