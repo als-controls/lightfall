@@ -361,3 +361,108 @@ def test_watcher_reports_input_only_and_throttles(sm, qapp, monkeypatch):
         assert calls == [1, 1]
     finally:
         qapp.removeEventFilter(watcher)
+
+
+# --- re-login ahead of service-key expiry -----------------------------------
+
+def _key_expiring(hours: float) -> MintedKey:
+    import dataclasses
+
+    return dataclasses.replace(_key(), expires_at=datetime.now(UTC) + timedelta(hours=hours))
+
+
+def _attach_with_key(sm, monkeypatch, key, session):
+    session.token = "bearer"
+    monkeypatch.setattr(
+        sm, "_mint_all_service_keys", lambda token: sm._service_keys.update(tiled=key)
+    )
+    sm.attach_session(session)
+
+
+def test_session_ends_ahead_of_the_earliest_key(sm, monkeypatch):
+    key = _key_expiring(10)                      # margin: 10% = 1 h
+    _attach_with_key(sm, monkeypatch, key, _session(expires_in_s=8 * 3600))
+    deadline = sm.relogin_deadline
+    assert abs((key.expires_at - deadline) - timedelta(hours=1)) < timedelta(seconds=5)
+    assert sm.session.user.expires_at <= deadline   # 8 h limit is inside it
+
+    # activity moves the limit, but never past the deadline
+    sm.note_activity(now=datetime.now(UTC) + timedelta(hours=7))
+    assert sm.session.user.expires_at == deadline
+    sm.note_activity(now=datetime.now(UTC) + timedelta(hours=8))
+    assert sm.session.user.expires_at == deadline
+    sm.check_session_expiry(now=deadline + timedelta(seconds=1))
+    assert sm.state is AuthState.EXPIRED
+    assert not key.is_expired                       # still time to log in again
+
+
+def test_short_lived_key_caps_a_longer_session(sm, monkeypatch):
+    key = _key_expiring(1)                       # margin: 15 min floor
+    _attach_with_key(sm, monkeypatch, key, _session(expires_in_s=2 * 3600))
+    assert sm.session.user.expires_at == sm.relogin_deadline
+    assert abs((key.expires_at - sm.relogin_deadline) - timedelta(minutes=15)) \
+        < timedelta(seconds=5)
+    assert abs(sm.idle_limit - timedelta(hours=2)) < timedelta(seconds=5)
+
+
+def test_relogin_moves_the_deadline(sm, monkeypatch):
+    _attach_with_key(sm, monkeypatch, _key_expiring(1), _session())
+    first = sm.relogin_deadline
+    _attach_with_key(sm, monkeypatch, _key_expiring(10), _session())
+    assert sm.relogin_deadline > first
+    assert sm.session.user.expires_at > first
+
+
+def test_no_keys_no_deadline(sm):
+    sm.attach_session(_session())
+    assert sm.relogin_deadline is None
+
+
+# --- "Continue as <name>" follows the session limit -------------------------
+
+@pytest.fixture
+def stash_file(tmp_path, monkeypatch):
+    from lightfall.auth import sso_stash
+
+    path = tmp_path / "keycloak-sso.json"
+    monkeypatch.setattr(sso_stash, "stash_path", lambda: path)
+    return path
+
+
+def test_continue_as_is_withheld_after_the_session_runs_out(sm, stash_file, monkeypatch):
+    import time
+
+    from lightfall.auth.providers.keycloak import KeycloakAuthProvider
+    from lightfall.auth.sso_stash import SsoStash, load_stash, save_stash
+
+    save_stash(SsoStash("iss", "alice", "Alice", ["c=1"]))
+    provider = KeycloakAuthProvider.__new__(KeycloakAuthProvider)
+    provider._config = SimpleNamespace(issuer="iss")
+    monkeypatch.setattr(provider, "_is_remote_display", lambda: False)
+    monkeypatch.setattr("lightfall.auth.providers.keycloak.resume_enabled", lambda: True)
+    assert provider.resumable_stash() is not None   # nothing recorded: offered
+
+    sm.attach_session(_session(expires_in_s=3600))
+    recorded = load_stash("iss").session_valid_until
+    assert abs(recorded - (time.time() + 3600)) < 5
+    assert provider.resumable_stash() is not None   # session live: offered
+
+    # activity moves the recorded limit (at most once a minute)
+    sm._limit_recorded_at = float("-inf")
+    sm.note_activity(now=datetime.now(UTC) + timedelta(minutes=30))
+    assert load_stash("iss").session_valid_until > recorded + 1700
+
+    # the session ran out (also true after a restart: the time is in the file)
+    stash = load_stash("iss")
+    stash.session_valid_until = time.time() - 1
+    save_stash(stash)
+    assert provider.resumable_stash() is None
+    assert load_stash("iss") is not None            # kept; a password login renews it
+
+
+def test_session_limit_is_not_recorded_for_someone_else(sm, stash_file):
+    from lightfall.auth.sso_stash import SsoStash, load_stash, save_stash
+
+    save_stash(SsoStash("iss", "bob", "Bob", ["c=1"]))
+    sm.attach_session(_session("alice"))
+    assert load_stash("iss").session_valid_until is None

@@ -153,7 +153,9 @@ class SessionManager(QObject):
             in again (new_user): tokens and service keys are swapped, nothing is reset.
 
     The session limit is an inactivity limit: keyboard and mouse input in Lightfall
-    (``note_activity``, fed by ``auth.activity.ActivityWatcher``) restarts it.
+    (``note_activity``, fed by ``auth.activity.ActivityWatcher``) restarts it. It
+    never runs past ``relogin_deadline``, which falls ahead of the earliest service
+    key's expiry so that a re-login renews the keys while they still work.
 
     An expired session is not a logout. The state becomes ``EXPIRED``, the user stays
     ``current_user`` and nothing is torn down; permission checks are answered as for a
@@ -229,6 +231,11 @@ class SessionManager(QObject):
         # How long the session lasts without input; taken from the session's
         # expires_at when it is attached. note_activity() pushes expires_at out by it.
         self._idle_limit: timedelta | None = None
+        # The session ends here whatever the activity, so the user logs in again
+        # (and new service keys are minted) before the current keys run out.
+        self._relogin_deadline: datetime | None = None
+        # time.monotonic() of the last write of the session limit to the SSO stash.
+        self._limit_recorded_at = float("-inf")
         # True while attach_session swaps one user's session for another's.
         self._replacing_session = False
         self._expiry_timer.start()
@@ -312,6 +319,52 @@ class SessionManager(QObject):
         """How long the session lasts without input (None: it does not expire)."""
         return self._idle_limit
 
+    @property
+    def relogin_deadline(self) -> datetime | None:
+        """When a re-login is required so service keys are renewed before they expire."""
+        return self._relogin_deadline
+
+    # A re-login is required this share of a key's lifetime before it expires
+    # (at least RELOGIN_MARGIN_MIN, at most half the lifetime).
+    RELOGIN_MARGIN_FRACTION = 0.1
+    RELOGIN_MARGIN_MIN = timedelta(minutes=15)
+
+    def _key_relogin_deadline(self, now: datetime) -> datetime | None:
+        """The earliest "log in again by" over the cached service keys, or None."""
+        with self._keys_lock:
+            keys = list(self._service_keys.values())
+        deadlines = []
+        for minted in keys:
+            if minted.expires_at is None or minted.expires_at <= now:
+                continue
+            life = minted.expires_at - now
+            margin = min(max(life * self.RELOGIN_MARGIN_FRACTION, self.RELOGIN_MARGIN_MIN),
+                         life / 2)
+            deadlines.append(minted.expires_at - margin)
+        return min(deadlines, default=None)
+
+    def _record_session_limit(self, *, force: bool = False) -> None:
+        """Tell the saved Keycloak sign-in when this session runs out.
+
+        "Continue as <name>" is offered only until then. Written at login and at
+        most once a minute as activity moves the limit (so the recorded time can
+        trail the real one by a minute, on the strict side).
+        """
+        import time
+
+        session = self._session
+        if session is None or session.user.expires_at is None:
+            return
+        if not force and time.monotonic() - self._limit_recorded_at < 60:
+            return
+        self._limit_recorded_at = time.monotonic()
+        try:
+            from lightfall.auth.sso_stash import set_session_limit
+
+            set_session_limit(session.user.username, session.user.expires_at.timestamp())
+        except Exception as e:
+            logger.debug("Could not record the session limit for Continue-as: {}", e)
+
     def _warning_window(self) -> timedelta:
         """How far ahead of expiry to warn: EXPIRY_WARNING, less for short limits."""
         if self._idle_limit is None:
@@ -324,7 +377,7 @@ class SessionManager(QObject):
         The session limit is an inactivity limit: each input moves ``expires_at``
         to ``idle_limit`` from now. Running plans, agents and services are not
         activity. A session that has already run out is not revived (that takes a
-        login); service keys keep their own lifetime. GUI thread only.
+        login), and the limit never moves past ``relogin_deadline``. GUI thread only.
         """
         session = self._session
         if (session is None or self._idle_limit is None
@@ -334,8 +387,14 @@ class SessionManager(QObject):
         now = now or datetime.now(UTC)
         if now > session.user.expires_at:
             return
-        session.user.expires_at = now + self._idle_limit
+        expires_at = now + self._idle_limit
+        if self._relogin_deadline is not None:
+            expires_at = min(expires_at, self._relogin_deadline)
+        if expires_at <= session.user.expires_at:
+            return  # already at the re-login deadline
+        session.user.expires_at = expires_at
         session.last_activity = now
+        self._record_session_limit()
         self._expiring_announced_for = None  # warn again after the next idle stretch
 
     def check_session_expiry(self, now: datetime | None = None) -> None:
@@ -812,6 +871,13 @@ class SessionManager(QObject):
             )
             if session.token:
                 self._mint_all_service_keys(session.token)
+            now = datetime.now(UTC)
+            self._relogin_deadline = self._key_relogin_deadline(now)
+            if self._relogin_deadline is not None and (
+                expires_at is None or self._relogin_deadline < expires_at
+            ):
+                session.user.expires_at = self._relogin_deadline
+            self._record_session_limit(force=True)
             self._set_state(AuthState.AUTHENTICATED)
         finally:
             self._replacing_session = False
@@ -914,6 +980,7 @@ class SessionManager(QObject):
         self._session = None
         self._expiring_announced_for = None
         self._idle_limit = None
+        self._relogin_deadline = None
         with self._keys_lock:
             self._service_keys.clear()
             self._service_key_urls.clear()

@@ -17,7 +17,10 @@ serves, not only Lightfall; the facility accepted that trade-off for shared
 beamline accounts.
 
 Resuming is always an explicit click; "Sign in as someone else" never loads
-these cookies. Logout deletes the file. Beamline machines usually share one OS
+these cookies. It is not offered once the Lightfall session that saved them has
+run out (``session_valid_until``, kept current by ``SessionManager``): after the
+inactivity limit, or a required re-login, a password is needed again, whether
+Lightfall was left running or restarted. Logout deletes the file. Beamline machines usually share one OS
 account, so the cookies are only as private as that account's app-data folder;
 the facility can switch the feature off with the ``keycloak_resume_session``
 preference.
@@ -56,6 +59,8 @@ class SsoStash:
         saved_at: Unix time the stash was written.
         identity_provider: Keycloak identity-provider alias the person signed
             in through (e.g. ``lbl-idp``), "" if unknown or Keycloak itself.
+        session_valid_until: Unix time the Lightfall session of this sign-in runs
+            out (it moves with activity); None if not recorded.
     """
 
     issuer: str
@@ -64,6 +69,12 @@ class SsoStash:
     cookies: list[str]
     saved_at: float = field(default_factory=time.time)
     identity_provider: str = ""
+    session_valid_until: float | None = None
+
+    @property
+    def session_lapsed(self) -> bool:
+        """Whether the Lightfall session behind this sign-in has run out."""
+        return self.session_valid_until is not None and time.time() > self.session_valid_until
 
     @property
     def label_name(self) -> str:
@@ -94,7 +105,13 @@ def resume_enabled() -> bool:
 
 def load_stash(issuer: str, path: Path | None = None) -> SsoStash | None:
     """Return the saved stash for ``issuer``, or None if absent or unusable."""
-    path = path or stash_path()
+    stash = _read(path or stash_path())
+    if stash is None or stash.issuer != issuer or not stash.cookies:
+        return None
+    return stash
+
+
+def _read(path: Path) -> SsoStash | None:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -110,16 +127,36 @@ def load_stash(issuer: str, path: Path | None = None) -> SsoStash | None:
             cookies=[str(c) for c in raw["cookies"]],
             saved_at=float(raw.get("saved_at", 0.0)),
             identity_provider=str(raw.get("identity_provider", "")),
+            session_valid_until=(
+                float(raw["session_valid_until"])
+                if raw.get("session_valid_until") is not None else None
+            ),
         )
     except (KeyError, TypeError, ValueError) as e:
         logger.warning("Ignoring malformed Keycloak sign-in stash {}: {}", path, e)
         return None
-    if stash.issuer != issuer or not stash.cookies:
-        return None
     return stash
 
 
-def save_stash(stash: SsoStash, path: Path | None = None) -> None:
+def set_session_limit(username: str, valid_until: float, path: Path | None = None) -> None:
+    """Record when ``username``'s Lightfall session runs out, if their sign-in is saved.
+
+    "Continue as" is not offered after that time. Called at login and as activity
+    moves the session's limit; does nothing when no stash for that person exists.
+    """
+    path = path or stash_path()
+    try:
+        stash = _read(path)
+    except Exception as e:  # no config dir (headless tools, tests)
+        logger.debug("Keycloak sign-in stash unavailable: {}", e)
+        return
+    if stash is None or stash.username != username:
+        return
+    stash.session_valid_until = valid_until
+    save_stash(stash, path, quiet=True)
+
+
+def save_stash(stash: SsoStash, path: Path | None = None, *, quiet: bool = False) -> None:
     """Write ``stash`` atomically, readable only by this account where possible."""
     path = path or stash_path()
     try:
@@ -132,7 +169,8 @@ def save_stash(stash: SsoStash, path: Path | None = None) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(asdict(stash), f)
         os.replace(tmp, path)
-        logger.info("Saved Keycloak sign-in for '{}' (Continue as)", stash.username)
+        if not quiet:
+            logger.info("Saved Keycloak sign-in for '{}' (Continue as)", stash.username)
     except OSError as e:
         logger.warning("Could not save Keycloak sign-in stash {}: {}", path, e)
         with contextlib.suppress(OSError):

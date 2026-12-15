@@ -85,6 +85,14 @@ closed: running plans, queued items, live views and device connections carry on,
 and the window stays as it is. New actions that need permission are refused
 until you log in again.
 
+A session also ends, whatever the activity, some time before your service keys
+(Tiled, logbook, CSM) run out: a tenth of their lifetime, and at least 15
+minutes. A notice comes first. Logging in again then renews the keys while the
+old ones still work, so running work is not cut off.
+
+Once a session has run out, the login dialog no longer offers **Continue as
+\<name\>** for it, even after restarting Lightfall: sign in with your password.
+
 - Logging in again as the same user resumes the session where it was.
 - Logging in as a different user ends the old session first, as a logout would.
 

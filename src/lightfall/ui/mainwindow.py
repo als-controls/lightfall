@@ -743,6 +743,17 @@ class LFMainWindow(QMainWindow):
     def _on_session_expiring(self, expires_at: Any) -> None:
         from lightfall.ui.toast import ToastManager
 
+        deadline = self._session_manager.relogin_deadline
+        if deadline is not None and expires_at >= deadline:
+            ToastManager.get_instance().warning(
+                "Log in again soon",
+                f"Your session ends at {self._format_expiry(expires_at)} "
+                f"({self._format_time_remaining(expires_at)}) so that access to Tiled, "
+                "the logbook and CSM can be renewed before it runs out. Log in again "
+                "(User > Login) any time before then.",
+                duration=30000,
+            )
+            return
         ToastManager.get_instance().warning(
             "Session ending: no activity",
             f"Your session ends at {self._format_expiry(expires_at)} "
