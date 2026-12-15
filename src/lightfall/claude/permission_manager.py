@@ -109,6 +109,8 @@ class PermissionManager(QObject):
         tool_id("engine_tools", "lightfall_wait_for_idle"),
         # ipython_tools agent
         tool_id("ipython_tools", "lightfall_ipython_get_namespace"),
+        # The work proposal tool shows its own card (lightfall.agents.work_tools).
+        tool_id("work", "lightfall_propose_work"),
         # Bare names (fallback for SDK that may dispatch without prefix)
         "lightfall_set_emotion",
     })

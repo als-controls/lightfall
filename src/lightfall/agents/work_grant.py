@@ -226,6 +226,7 @@ class Grant:
     started: float = field(default_factory=time.monotonic)
     used: dict[tuple[str, str], int] = field(default_factory=dict)
     ended: str | None = None  # why it ended; None while active
+    view: dict[str, Any] = field(default_factory=dict)  # the approved card's content
 
     @property
     def deadline(self) -> float:
