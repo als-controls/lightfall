@@ -427,6 +427,8 @@ class QtClaudeAgent(QObject):
             self.work_approval_requested.emit
         )
         self._permission_manager.grant_changed.connect(self.grant_changed.emit)
+        self._recorded_grant = None  # the grant whose approval is in the logbook
+        self._permission_manager.grant_changed.connect(self._record_grant)
         if require_approval:
             # Forward standard permission requests to our signal
             self._permission_manager.permission_requested.connect(
@@ -905,6 +907,27 @@ class QtClaudeAgent(QObject):
         manager = getattr(self, "_permission_manager", None)
         if manager is not None:
             manager.note_tool_result(tool_use_id, payload)
+
+    def _record_grant(self, grant) -> None:
+        """Logbook: one entry when work is approved, one when that approval ends.
+
+        A bound slot, so it runs on this object's (GUI) thread whichever thread the
+        manager emitted from. Never raises: records must not disturb the approval.
+        """
+        try:
+            from lightfall.agents import work_records
+
+            if grant is None:
+                return
+            if grant.ended is None:
+                if self._recorded_grant is not grant:
+                    self._recorded_grant = grant
+                    work_records.log_approved(grant, agent=self._approval_agent_name())
+            elif self._recorded_grant is grant:
+                self._recorded_grant = None
+                work_records.log_ended(grant)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("work grant record failed: {}", exc)
 
     def end_work_grant(self, reason: str) -> bool:
         """End the approved multi-step work in force, if any (see ``work_grant``)."""

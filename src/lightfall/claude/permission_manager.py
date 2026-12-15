@@ -312,6 +312,7 @@ class PermissionManager(QObject):
     #: How long a work proposal card waits for an answer.
     WORK_APPROVAL_TIMEOUT_S = 300.0
 
+    _PROPOSE_TOOL = tool_id("work", "lightfall_propose_work")
     _MOVE_TOOLS = frozenset({
         tool_id("device_tools", "lightfall_move_motor"), "lightfall_move_motor"})
     _SET_TOOLS = frozenset({
@@ -494,11 +495,14 @@ class PermissionManager(QObject):
             await asyncio.wait_for(event.wait(), timeout=self.WORK_APPROVAL_TIMEOUT_S)
         except TimeoutError:
             self.permission_expired.emit(request_id)  # withdraw the card
+            self._record_permission(self._PROPOSE_TOOL, False, "timed_out")
             return (False, "The user did not answer in time")
         finally:
             self._pending_work.pop(request_id, None)
             self._pending_work_loops.pop(request_id, None)
-        return self._work_responses.pop(request_id, (False, "No answer"))
+        response = self._work_responses.pop(request_id, (False, "No answer"))
+        self._record_permission(self._PROPOSE_TOOL, response[0])
+        return response
 
     def respond_to_work_approval(self, request_id: str, approved: bool,
                                  reason: str = "") -> None:
