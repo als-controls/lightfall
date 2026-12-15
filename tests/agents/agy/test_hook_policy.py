@@ -189,3 +189,16 @@ def test_agy_builtin_tools_offer_invoke_subagent():
     assert BUILTIN_PERMISSION_IDS["invoke_subagent"] == "Task"
     assert "invoke_subagent" in AGY_BUILTIN_TOOLS
     assert set(AGY_BUILTIN_TOOLS) == set(BUILTIN_PERMISSION_IDS)
+
+
+async def test_stop_after_step_refuses_everything():
+    from lightfall.claude.permission_manager import STOP_AFTER_STEP_MESSAGE
+
+    pm = FakePM(auto=True)
+    pm.stop_after_step_requested = True
+    for payload, approval in ((_mcp("lightfall_qt", "x"), True),
+                              (_mcp("lightfall_qt", "x"), False),
+                              (_mcp("lightfall_ask", "ask_user"), True)):
+        r = await _decide(payload, pm, require_approval=approval)
+        assert r == {"decision": "deny", "reason": STOP_AFTER_STEP_MESSAGE}
+    assert pm.calls == []

@@ -52,10 +52,21 @@ While the assistant works there are three ways to stop it:
   the turn is refused, and the assistant reports what it did and what remains.
   A running plan is asked to pause at its next checkpoint (Bluesky's deferred
   pause), so the current move or scan point completes. When the turn ends, a
-  *Plan paused* card offers **Resume plan** and **Abort plan**.
+  *Plan paused* card offers **Resume plan** and **Abort plan**; if the plan is
+  still finishing its last point then, the card appears once it has paused.
 - **Stop now and abort the plan** (same menu) aborts the plan in the RunEngine
-  and cancels the turn. It aborts whatever plan is running, including one you
-  started yourself. With no plan running it reads **Stop now** and only cancels.
+  and cancels the turn. With no plan running it reads **Stop now** and only
+  cancels.
+
+Both buttons act only on a plan the assistant started. The RunEngine records
+who submitted each plan, so a plan you started yourself (from a plan panel or
+the console) is left running: *Stop after this step* does not pause it, the
+hard stop reads **Stop now**, and a third entry, **Stop now and abort the
+running plan**, is there if you do want it aborted too.
+
+With the agy backend the stop is enforced the same way (every further tool
+call is refused), but agy cannot be sent a message mid-turn, so it learns of
+the stop from the refusal of its next tool call.
 
 Sending the assistant a new message lifts *Stop after this step*.
 
