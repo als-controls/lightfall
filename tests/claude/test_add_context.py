@@ -184,7 +184,7 @@ def test_add_menu_offers_window_panels_file_and_device(w):  # noqa: F811
     w._build_add_menu()
     titles = [a.text() for a in w._add_menu.actions()]
     assert titles == ["Screenshot of the window", "Screenshot of a panel",
-                      "Image or file…", "Device…"]
+                      "Image or file…", "Device…", "Run…"]
     sub = w._add_submenu
     assert [a.text() for a in sub.actions()] == ["Plot"]
     sub.actions()[0].trigger()
@@ -205,3 +205,103 @@ def test_reset_clears_attachments(w):  # noqa: F811
     w._attach_pasted_image(_image())
     w._on_reset_conversation()
     assert w._attachments.items() == []
+
+
+# --- runs ---------------------------------------------------------------------------------
+
+_RUN = {"uid": "a1b2c3d4-0000-1111-2222-333344445555", "plan_name": "scan_1d", "scan_id": 42,
+        "time": 1797300000.0, "exit_status": "success", "num_points": 21,
+        "motors": ["sample_lift"], "detectors": ["DetectorDiodeCurrent"]}
+
+
+def test_run_attachment_gives_the_assistant_the_uid_and_what_it_was():
+    a = attach.run_attachment(_RUN)
+    assert a.kind == "run" and a.label == "scan_1d #42 (a1b2c3d4)"
+    assert "Run a1b2c3d4-0000-1111-2222-333344445555" in a.text
+    assert "Plan: scan_1d (scan_id 42)" in a.text and "21 points" in a.text
+    assert "Motors: sample_lift" in a.text and "Detectors: DetectorDiodeCurrent" in a.text
+    bare = attach.run_attachment({"uid": "ffffffff-1", "time": None})
+    assert bare.label == "unknown (ffffffff)" and "Started: ?" in bare.text
+
+
+def test_run_picker_fills_when_runs_arrive(qtbot):
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    picker = attach.RunPicker()
+    qtbot.addWidget(picker)
+    ok = picker.buttons.button(QDialogButtonBox.StandardButton.Ok)
+    assert "Loading" in picker.status.text() and not ok.isEnabled()
+    assert picker.selected() is None
+    picker.set_runs([_RUN, {**_RUN, "uid": "bbbbbbbb-2", "scan_id": 41}])
+    assert ok.isEnabled() and picker.selected()["scan_id"] == 42
+    assert "scan_1d  #42  21 points  success  (a1b2c3d4)" in picker.list.item(0).text()
+    picker.set_runs([])
+    assert "no runs" in picker.status.text() and not ok.isEnabled()
+    picker.set_error("The data catalog is not connected")
+    assert picker.status.text() == "The data catalog is not connected"
+
+
+def test_fetch_recent_runs_reads_the_catalog_and_explains_failures(monkeypatch):
+    from lightfall.plugins.agents import engine_tools
+    from lightfall.services import tiled_service
+
+    class Run:
+        def __init__(self, start, stop):
+            self.metadata = {"start": start, "stop": stop}
+
+    service = SimpleNamespace(is_connected=True, client=object())
+    monkeypatch.setattr(tiled_service.TiledService, "get_instance",
+                        classmethod(lambda cls: service))
+    monkeypatch.setattr(engine_tools, "_recent_runs", lambda client, limit: [
+        Run({"uid": "u1", "plan_name": "count", "time": 5.0, "detectors": ["d"]},
+            {"exit_status": "success", "num_events": {"primary": 3}}),
+        Run({"uid": "u2", "plan_name": "scan", "scan_id": 7}, None),
+        Run({}, {}),  # no uid: skipped
+    ])
+    runs = attach.fetch_recent_runs()
+    assert [r["uid"] for r in runs] == ["u1", "u2"]
+    assert runs[0]["num_points"] == 3 and runs[0]["detectors"] == ["d"]
+    assert runs[1]["exit_status"] == "still running" and runs[1]["scan_id"] == 7
+
+    def boom(client, limit):
+        raise RuntimeError("timeout")
+
+    monkeypatch.setattr(engine_tools, "_recent_runs", boom)
+    with pytest.raises(att.AttachmentError, match="could not be read: timeout"):
+        attach.fetch_recent_runs()
+    service.is_connected = False
+    with pytest.raises(att.AttachmentError, match="not connected"):
+        attach.fetch_recent_runs()
+
+
+def test_picking_a_run_attaches_it_and_it_goes_with_the_message(w, monkeypatch, qtbot):  # noqa: F811
+    monkeypatch.setattr(attach, "fetch_recent_runs", lambda: [_RUN])
+
+    def exec_when_loaded(self):
+        qtbot.waitUntil(lambda: self.list.count() == 1, timeout=5000)
+        return 1
+
+    monkeypatch.setattr(attach.RunPicker, "exec", exec_when_loaded)
+    w._attach_run()
+    assert [a.label for a in w._attachments.items()] == ["scan_1d #42 (a1b2c3d4)"]
+    w.input_field.setPlainText("why does this dip?")
+    w._send_query()
+    assert "Run a1b2c3d4-0000-1111-2222-333344445555" in w.agent.sent[0]
+    assert "Attached: scan_1d #42 (a1b2c3d4)" in _labels(w)
+
+
+def test_catalog_failure_is_shown_in_the_picker(w, monkeypatch, qtbot):  # noqa: F811
+    def fail():
+        raise att.AttachmentError("The data catalog is not connected")
+
+    monkeypatch.setattr(attach, "fetch_recent_runs", fail)
+    seen = []
+
+    def exec_until_error(self):
+        qtbot.waitUntil(lambda: "not connected" in self.status.text(), timeout=5000)
+        seen.append(self.status.text())
+        return 0
+
+    monkeypatch.setattr(attach.RunPicker, "exec", exec_until_error)
+    w._attach_run()
+    assert seen == ["The data catalog is not connected"] and w._attachments.items() == []

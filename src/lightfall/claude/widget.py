@@ -820,6 +820,7 @@ class ClaudeAssistantWidget(QWidget):
                     sub.addAction(title, lambda p=panel, t=title: self._attach_widget(p, t))
         menu.addAction(qta.icon("mdi6.paperclip"), "Image or file…", self._attach_files)
         menu.addAction(qta.icon("mdi6.chip"), "Device…", self._attach_device)
+        menu.addAction(qta.icon("mdi6.chart-line"), "Run…", self._attach_run)
 
     def _visible_panels(self) -> list[tuple[str, QWidget]]:
         """(title, widget) of each panel showing in the target window."""
@@ -878,6 +879,30 @@ class ClaudeAssistantWidget(QWidget):
         if picker.exec() and picker.selected() is not None:
             device = picker.selected()
             self._add_attachment(lambda: attach.device_attachment(device))
+
+    def _attach_run(self) -> None:
+        """Pick a recent run; the catalog is read off the GUI thread."""
+        from lightfall.utils.threads import QThreadFuture
+
+        picker = attach.RunPicker(self)
+
+        def loaded(runs) -> None:
+            if shiboken6.isValid(picker):
+                picker.set_runs(runs)
+
+        def failed(exc) -> None:
+            if shiboken6.isValid(picker):
+                picker.set_error(str(exc) if isinstance(exc, AttachmentError)
+                                 else f"The data catalog could not be read: {exc}")
+
+        self._runs_future = QThreadFuture(
+            attach.fetch_recent_runs, callback_slot=loaded, except_slot=failed,
+            name="assistant-recent-runs", log_exceptions=False,
+        )
+        self._runs_future.start()
+        if picker.exec() and picker.selected() is not None:
+            run = picker.selected()
+            self._add_attachment(lambda: attach.run_attachment(run))
 
     def _can_steer(self) -> bool:
         """The backend takes a message into the turn that is running."""
