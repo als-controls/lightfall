@@ -28,6 +28,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 from lightfall.agents.backend import (
     AgentBackend,
     AgentEvent,
+    CompactedEvent,
     ContextUsageEvent,
     PartialFinishedEvent,
     PartialStartedEvent,
@@ -82,6 +83,7 @@ class AgentWorker(QThread):
     query_cancelled = Signal()  # Emitted when a query is cancelled
     result_received = Signal(dict)
     context_usage = Signal(dict)  # ContextUsageResponse after each turn
+    compacted = Signal(dict)  # trigger, pre_tokens, post_tokens
     session_id_changed = Signal(str)  # current session id from ResultMessage
     # Session-stream mode: a turn began. True when no prompt of ours is
     # waiting, i.e. the session started this turn itself (e.g. a background
@@ -374,7 +376,7 @@ class AgentWorker(QThread):
             self._reset_session_state()
             self.error_occurred.emit(ev.message)
         elif isinstance(
-            ev, (SessionIdEvent, ContextUsageEvent,
+            ev, (SessionIdEvent, ContextUsageEvent, CompactedEvent,
                  TaskStartedEvent, TaskProgressEvent, TaskFinishedEvent),
         ):
             self._emit(ev)
@@ -466,6 +468,9 @@ class AgentWorker(QThread):
             self.session_id_changed.emit(ev.session_id)
         elif isinstance(ev, ContextUsageEvent):
             self.context_usage.emit(ev.usage)
+        elif isinstance(ev, CompactedEvent):
+            self.compacted.emit({"trigger": ev.trigger, "pre_tokens": ev.pre_tokens,
+                                 "post_tokens": ev.post_tokens})
         elif isinstance(ev, TurnCancelledEvent):
             self._turn_terminated = True
             self.query_cancelled.emit()

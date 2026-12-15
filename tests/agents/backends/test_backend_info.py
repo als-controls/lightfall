@@ -75,7 +75,7 @@ def test_agy_info_caps_and_names():
     c = info.ClaudeCodeInfo()
     assert (c.kind, c.display_name, c.model_pref_key) == ("claude-code", "Claude", "claude_model")
     assert c.caps == info.BackendCaps(cost=True, live_set_model=True, subagents=True,
-                                      live_set_effort=False)
+                                      live_set_effort=False, compact=True)
 
 
 def test_agy_auth_ok_and_models(monkeypatch):

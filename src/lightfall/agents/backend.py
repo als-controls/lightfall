@@ -133,6 +133,15 @@ class ContextUsageEvent:
 
 
 @dataclass(frozen=True)
+class CompactedEvent:
+    """The backend replaced the earlier conversation with a summary."""
+
+    trigger: str  # "manual" (the user asked) or "auto" (the window filled up)
+    pre_tokens: int = 0
+    post_tokens: int = 0
+
+
+@dataclass(frozen=True)
 class TurnCancelledEvent:
     pass
 
@@ -147,7 +156,8 @@ AgentEvent = (
     | PartialStartedEvent | PartialTextEvent | PartialThinkingEvent | PartialFinishedEvent
     | TaskStartedEvent | TaskProgressEvent | TaskFinishedEvent
     | TurnStartedEvent | PromptAcceptedEvent
-    | TurnResultEvent | SessionIdEvent | ContextUsageEvent | TurnCancelledEvent | TurnErrorEvent
+    | TurnResultEvent | SessionIdEvent | ContextUsageEvent | CompactedEvent
+    | TurnCancelledEvent | TurnErrorEvent
 )
 
 

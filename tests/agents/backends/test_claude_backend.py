@@ -345,3 +345,66 @@ def test_tool_results_in_user_messages_are_emitted():
         ("t2", {"content": [{"type": "text", "text": "no"}], "is_error": True}),
     ]
     assert _names(events).count("PromptAcceptedEvent") == 1
+
+
+# --- compaction and slash commands --------------------------------------------------------
+
+def _compact_boundary(trigger="manual"):
+    return SystemMessage(subtype="compact_boundary", data={
+        "compact_metadata": {"trigger": trigger, "pre_tokens": 41471, "post_tokens": 6476}})
+
+
+def _sent_then_events(prompt, msgs):
+    backend = ClaudeCodeBackend(_Client(msgs))
+
+    async def go():
+        await backend.send(prompt)
+        return [e async for e in backend.events(lambda: False)]
+    return asyncio.run(go())
+
+
+def test_compact_boundary_becomes_a_compacted_event():
+    from lightfall.agents.backend import CompactedEvent
+
+    # The message sequence the CLI sent for /compact on 2026-12-14.
+    events = _sent_then_events("/compact", [
+        _init(),
+        _compact_boundary(),
+        UserMessage(content="This session is being continued from a previous conversation "
+                            "that ran out of context. The summary below covers..."),
+        UserMessage(content="<local-command-stdout>Compacted </local-command-stdout>"),
+        _result(num_turns=0),
+    ])
+    assert CompactedEvent("manual", 41471, 6476) in events
+    # /compact is never echoed and the CLI's own messages are not echoes: the
+    # result stands in, once, so the worker's pending count returns to zero.
+    assert _names(events).count("PromptAcceptedEvent") == 1
+    assert _names(events).index("PromptAcceptedEvent") < _names(events).index("TurnResultEvent")
+
+
+def test_slash_command_with_no_echo_is_accepted_at_the_result():
+    # "/compact" with nothing to summarize: a reply and a result, no user message.
+    events = _sent_then_events("/compact", [
+        _init(),
+        AssistantMessage(content=[TextBlock(text="Error: No messages to compact")], model="m"),
+        _result(num_turns=0),
+    ])
+    assert _names(events).count("PromptAcceptedEvent") == 1
+
+
+def test_echoed_slash_prompt_is_counted_once():
+    events = _sent_then_events("/not-a-command please", [
+        _init(), UserMessage(content="/not-a-command please"), _result()])
+    assert _names(events).count("PromptAcceptedEvent") == 1
+
+
+def test_automatic_compaction_mid_turn_is_not_a_prompt_echo():
+    from lightfall.agents.backend import CompactedEvent
+
+    events = _all_events(ClaudeCodeBackend(_Client([
+        _init(), UserMessage(content="scan it"), _compact_boundary("auto"),
+        UserMessage(content="This session is being continued from a previous conversation..."),
+        AssistantMessage(content=[TextBlock(text="done")], model="m"), _result(),
+    ])))
+    assert any(isinstance(e, CompactedEvent) and e.trigger == "auto" for e in events)
+    assert _names(events).count("PromptAcceptedEvent") == 1

@@ -309,6 +309,7 @@ class QtClaudeAgent(QObject):
     result_received = Signal(dict)
     turn_started = Signal(bool)  # True: the session started this turn itself
     context_usage = Signal(dict)  # context-window usage after each turn
+    compacted = Signal(dict)  # the conversation was summarized: trigger, pre/post tokens
     cockpit_reset = Signal()  # title-bar cockpit should zero (new/reset session)
     session_id_changed = Signal(str)  # current SDK session id
     permission_requested = Signal(str, str, dict)  # request_id, tool_name, tool_input
@@ -745,6 +746,7 @@ class QtClaudeAgent(QObject):
         self._worker.result_received.connect(self.result_received)
         self._worker.turn_started.connect(self.turn_started)
         self._worker.context_usage.connect(self.context_usage)
+        self._worker.compacted.connect(self.compacted)
         self._worker.session_id_changed.connect(self.session_id_changed)
         self._attach_telemetry()
 
@@ -817,6 +819,18 @@ class QtClaudeAgent(QObject):
 
         # Send query to worker (non-blocking)
         self._worker.send_query(prompt)
+
+    def compact(self) -> bool:
+        """Ask the session to replace its history so far with a summary.
+
+        Returns False without doing anything when a turn is running or the
+        backend cannot compact. The result arrives as ``compacted`` (or, when
+        there is nothing to summarize yet, as an ordinary short reply).
+        """
+        if self._agy or self.is_busy():
+            return False
+        self.query_sync("/compact")
+        return True
 
     async def query(self, prompt: str) -> None:
         """

@@ -13,6 +13,7 @@ from typing import Any
 
 from lightfall.agents.backend import (
     AgentEvent,
+    CompactedEvent,
     ContextUsageEvent,
     PartialFinishedEvent,
     PartialStartedEvent,
@@ -69,7 +70,15 @@ def _is_prompt_echo(msg: Any) -> bool:
     origin = getattr(msg, "origin", None)
     if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
         return False
-    return isinstance(getattr(msg, "content", None), str)
+    content = getattr(msg, "content", None)
+    return isinstance(content, str) and not content.startswith(_CLI_AUTHORED)
+
+
+#: User messages the CLI writes itself around a compaction or a slash command.
+_CLI_AUTHORED = (
+    "This session is being continued from a previous conversation",
+    "<local-command-",
+)
 
 
 SUBAGENT_TOOLS = ("Agent", "Task")
@@ -99,6 +108,10 @@ class ClaudeCodeBackend:
         self.client = client
         self.initial_prompt = initial_prompt
         self._in_turn = False
+        # Slash commands sent and not echoed back yet. The CLI runs most of
+        # them (/compact, ...) without replaying the prompt, so the turn's
+        # result stands in for the echo.
+        self._slash_sent: list[str] = []
         self._begin_turn_state()
 
     async def connect(self) -> None:
@@ -134,6 +147,8 @@ class ClaudeCodeBackend:
     async def send(self, prompt: str) -> None:
         """Write ``prompt`` to the CLI. The CLI queues it if a turn is running."""
         logger.info("[sdk-stream] prompt sent prompt_prefix={!r}", prompt[:80])
+        if prompt.lstrip().startswith("/"):
+            self._slash_sent.append(prompt)
         await self.client.query(prompt)
 
     async def events(self, stopping: Callable[[], bool]) -> AsyncIterator[AgentEvent]:
@@ -252,6 +267,14 @@ class ClaudeCodeBackend:
             if msg.subtype == "init":
                 for ev in self._start_turn():
                     yield ev
+            elif msg.subtype == "compact_boundary":
+                # /compact, or the CLI compacting on its own when the window fills.
+                meta = (msg.data or {}).get("compact_metadata") or {}
+                yield CompactedEvent(
+                    str(meta.get("trigger") or "auto"),
+                    int(meta.get("pre_tokens") or 0),
+                    int(meta.get("post_tokens") or 0),
+                )
 
         elif isinstance(msg, UserMessage):
             for ev in self._start_turn():
@@ -269,6 +292,8 @@ class ClaudeCodeBackend:
                 # --replay-user-messages echo: one of our prompts joined the
                 # conversation (as its own turn, or mid-turn into a running one).
                 logger.info("[sdk-stream] prompt accepted")
+                if msg.content in self._slash_sent:  # echoed after all
+                    self._slash_sent.remove(msg.content)
                 yield PromptAcceptedEvent()
 
         elif isinstance(msg, AssistantMessage):
@@ -352,6 +377,11 @@ class ClaudeCodeBackend:
             for ev in self._start_turn():  # a result always closes some turn
                 yield ev
             self._in_turn = False
+            # Slash commands the CLI ran without echoing: taken in by now.
+            for _ in self._slash_sent:
+                logger.info("[sdk-stream] slash command accepted (no echo)")
+                yield PromptAcceptedEvent()
+            self._slash_sent.clear()
             origin = getattr(msg, "origin", None) or {}
             origin_kind = origin.get("kind", "") if isinstance(origin, dict) else ""
             if origin_kind == "human":
