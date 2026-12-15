@@ -387,4 +387,6 @@ def _ignored_sim(story) -> list[str]:
         out.append("sim.faults (" + ", ".join(f.label() for f in story.sim.faults) + ")")
     if story.sim.logbook:
         out.append(f"sim.logbook ({len(story.sim.logbook)} entries)")
+    if getattr(story, "approvals", "none") != "none":
+        out.append(f"approvals ({story.approvals}; the session's own prompts apply)")
     return out

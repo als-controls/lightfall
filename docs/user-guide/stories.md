@@ -247,6 +247,19 @@ operator_interrupts:
 
 An interrupt cancels the assistant's running turn and sends `text` as the next prompt.
 
+**Approval prompts (`approvals: operator`).** By default the assistant in a headless story
+runs without approval prompts, because nobody is there to answer them. With
+`approvals: operator` in an `--inject` story the prompts are on and the operator allows every
+one, so a story can check how the assistant asks: each per-call prompt is an `approval`
+event and each multi-step work proposal is a `proposal` event.
+
+```yaml
+approvals: operator
+checks:
+  - count: {proposal: {min: 1}}
+  - count: {"approval:lightfall_move_motor": {max: 0}}
+```
+
 `sim.faults` and `sim.logbook` (like the other `sim:` fields) apply to headless (`sim`) runs
 only. A live run does not apply them and lists them in `report.md` under `Not applied in a
 live run`.

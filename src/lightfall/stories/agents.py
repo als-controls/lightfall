@@ -219,8 +219,10 @@ def drive(agent: Any, first_prompt: str, *, next_prompt: Callable[[int, str], st
 
 
 def make_agent(spec_name: str, target_window: Any, *, model: str | None = None,
-               max_turns: int | None = None, extra_tool_servers=()):
-    """A headless session of the agent spec *spec_name* (bypass mode: nobody to approve).
+               max_turns: int | None = None, extra_tool_servers=(), approvals: bool = False):
+    """A headless session of the agent spec *spec_name*. Bypass mode (nobody to
+    approve) unless *approvals*, in which case the caller must answer the prompts
+    (see ``attach_approver``).
 
     Returns (agent, resolved settings as a dict with their sources)."""
     from lightfall.agents.registry import AgentSpecRegistry
@@ -231,14 +233,44 @@ def make_agent(spec_name: str, target_window: Any, *, model: str | None = None,
     if spec is None:
         raise ValueError(f"no agent spec named '{spec_name}'")
     r = resolve(spec, model=model, max_turns=max_turns)
-    agent = QtClaudeAgent(target_window, permission_mode="bypassPermissions",
-                          require_approval=False, model=r.model, effort=r.effort,
+    agent = QtClaudeAgent(target_window,
+                          permission_mode="default" if approvals else "bypassPermissions",
+                          require_approval=approvals, model=r.model, effort=r.effort,
                           max_turns=r.max_turns, backend=r.backend, spec=spec,
                           extra_tool_servers=extra_tool_servers)
     resolved = {"agent": spec_name, "scope": spec.scope, "backend": r.backend,
                 "model": r.model, "effort": r.effort, "max_turns": r.max_turns,
                 "source": r.source}
     return agent, resolved
+
+
+def attach_approver(trace, agent: Any) -> None:
+    """An operator who allows every prompt, recording each in the trace.
+
+    ``approval`` events are per-call prompts (``outside`` says why a call fell outside
+    approved work, if any was in force); ``proposal`` events are multi-step work
+    proposals with their envelope; ``grant_ended`` says how an approval ended."""
+
+    def on_permission(request_id: str, tool_name: str, tool_input: dict) -> None:
+        manager = getattr(agent, "permission_manager", None)
+        outside = manager.grant_note(request_id) if hasattr(manager, "grant_note") else ""
+        trace.add("approval", name=tool_name.split("__")[-1], input=tool_input,
+                  outside=outside)
+        agent.respond_to_permission(request_id, allowed=True)
+
+    def on_proposal(request_id: str, view: dict) -> None:
+        trace.add("proposal", name=str(view.get("title", "")), steps=view.get("steps"),
+                  envelope=view.get("envelope"), motors=view.get("motors"),
+                  warnings=view.get("warnings"))
+        agent.respond_to_work_approval(request_id, True, "")
+
+    def on_grant(grant: Any) -> None:
+        if grant is not None and grant.ended is not None:
+            trace.add("grant_ended", name=str(grant.ended), used=grant.usage_text())
+
+    agent.permission_requested.connect(on_permission)
+    agent.work_approval_requested.connect(on_proposal)
+    agent.grant_changed.connect(on_grant)
 
 
 def stop_agent(agent: Any) -> None:
@@ -317,9 +349,12 @@ def prepare_injected(story, host, trace, *, assistant: str | None = None,
     """The assistant prompted directly with the story (no actor, no window driving)."""
     from lightfall.stories.trace import attach_agent
 
+    approvals = getattr(story, "approvals", "none") == "operator"
     agent, resolved = make_agent(assistant or story.agents.assistant, host.window, model=model,
-                                 max_turns=story.max_turns)
+                                 max_turns=story.max_turns, approvals=approvals)
     attach_agent(trace, agent, "assistant")
+    if approvals:
+        attach_approver(trace, agent)
     replies = list(story.operator_replies)
 
     def next_prompt(turn: int, last: str) -> str | None:

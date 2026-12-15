@@ -321,3 +321,27 @@ def test_subagent_calls_carry_ids_and_report_back():
     # Only the Agent call's result is a subagent report; the subagent's own tool result is not.
     assert [e for e in events if isinstance(e, SubagentResultEvent)] == [
         SubagentResultEvent("a1", "x is 0.0", False)]
+
+
+def test_tool_results_in_user_messages_are_emitted():
+    """Results reach the model inside user messages; consumers (telemetry, story
+    traces, approved-work failure detection) need them as ToolResultEvents."""
+    from lightfall.agents.backend import ToolResultEvent
+
+    msgs = [
+        _init(),
+        UserMessage(content="A"),
+        AssistantMessage(content=[ToolUseBlock(id="t1", name="Bash", input={})], model="m"),
+        UserMessage(content=[ToolResultBlock(tool_use_id="t1", content="ok")]),
+        AssistantMessage(content=[ToolUseBlock(id="t2", name="Bash", input={})], model="m"),
+        UserMessage(content=[ToolResultBlock(
+            tool_use_id="t2", content=[{"type": "text", "text": "no"}], is_error=True)]),
+        _result(num_turns=2),
+    ]
+    events = _all_events(ClaudeCodeBackend(_Client(msgs)))
+    results = [e for e in events if isinstance(e, ToolResultEvent)]
+    assert [(e.tool_use_id, e.payload) for e in results] == [
+        ("t1", {"content": "ok", "is_error": False}),
+        ("t2", {"content": [{"type": "text", "text": "no"}], "is_error": True}),
+    ]
+    assert _names(events).count("PromptAcceptedEvent") == 1
