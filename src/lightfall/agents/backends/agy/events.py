@@ -124,20 +124,30 @@ class AgyEventTranslator:
     def _subagent_step(self, bid: str, su: dict[str, Any], state: Any) -> list[AgentEvent]:
         """agy's update for an invoke_subagent call once the subagent exists.
 
-        It shares the tool step's ``step_index``, so it closes that tool card.
+        On agy 1.4 it follows a tool step with the same ``step_index`` and closes
+        that tool card. agy 1.5 (seen on 1.5.31) sends no tool step for the call,
+        only this one, so the call is announced from here.
         """
         if state == "ERROR":
             return []
         self.subagent_report_pending = True
-        # Close the card only for a call we announced, and only once.
-        if state != "DONE" or bid not in self._tools_called or bid in self._tools_done:
-            return []
-        self._tools_done.add(bid)
         info = su.get("subagent_info") if isinstance(su.get("subagent_info"), dict) else {}
-        subs = info.get("subagents") if isinstance(info.get("subagents"), list) else []
-        names = [str(s.get("type_name")) for s in subs if isinstance(s, dict) and s.get("type_name")]
-        return [ToolResultEvent(bid, {"content": f"Started subagent: {', '.join(names) or '?'}",
-                                      "is_error": False})]
+        subs = [s for s in info.get("subagents") or [] if isinstance(s, dict)] \
+            if isinstance(info.get("subagents"), list) else []
+        out: list[AgentEvent] = []
+        if bid not in self._tools_called:
+            self._tools_called.add(bid)
+            out.append(ToolCallEvent(str(su.get("tool_name") or "invoke_subagent"), {
+                "Subagents": [{"TypeName": s.get("type_name"), "Role": s.get("role"),
+                               "Prompt": s.get("initial_prompt")} for s in subs]}))
+        # Close the card once.
+        if state == "DONE" and bid not in self._tools_done:
+            self._tools_done.add(bid)
+            names = [str(s.get("type_name")) for s in subs if s.get("type_name")]
+            out.append(ToolResultEvent(
+                bid, {"content": f"Started subagent: {', '.join(names) or '?'}",
+                      "is_error": False}))
+        return out
 
     def _tool_call(self, su: dict[str, Any]) -> ToolCallEvent:
         info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}

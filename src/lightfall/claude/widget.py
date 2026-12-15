@@ -2122,6 +2122,11 @@ class ClaudeAssistantWidget(QWidget):
             self._append_system_message("✗ Work proposal expired unanswered")
             self._remove_work_card(request_id)
             return
+        if request_id in self._pending_question_widgets:
+            self._append_system_message("✗ Question expired unanswered")
+            self._cleanup_question_widget(request_id)
+            self._drain_voice_queue()
+            return
         if request_id not in self._pending_permission_widgets:
             return
         display_name = self._format_tool_name(tool_name) if tool_name else "tool"

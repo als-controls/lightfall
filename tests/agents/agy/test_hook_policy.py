@@ -95,6 +95,7 @@ async def test_resource_probes_allowed_on_our_servers():
     ("view_file", "Read"), ("list_dir", "LS"), ("grep_search", "Grep"), ("find_by_name", "Glob"),
     ("write_to_file", "Write"), ("replace_file_content", "Edit"),
     ("multi_replace_file_content", "MultiEdit"), ("edit_file", "Edit"),
+    ("read_file", "Read"), ("write_file", "Write"),
     ("run_command", "Bash"), ("read_url_content", "WebFetch"), ("search_web", "WebSearch"),
 ])
 async def test_builtin_tools_go_through_pm_under_claude_names(name, perm):
@@ -188,7 +189,8 @@ def test_agy_builtin_tools_offer_invoke_subagent():
 
     assert BUILTIN_PERMISSION_IDS["invoke_subagent"] == "Task"
     assert "invoke_subagent" in AGY_BUILTIN_TOOLS
-    assert set(AGY_BUILTIN_TOOLS) == set(BUILTIN_PERMISSION_IDS) - {"edit_file"}
+    assert set(AGY_BUILTIN_TOOLS) == set(BUILTIN_PERMISSION_IDS) - {
+        "edit_file", "read_file", "write_file"}
 
 
 async def test_stop_after_step_refuses_everything():
