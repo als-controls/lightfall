@@ -147,10 +147,13 @@ class SessionManager(QObject):
         state_changed: Emitted when auth state changes (new_state, old_state).
         user_changed: Emitted when user changes (new_user).
         offline_mode_changed: Emitted when offline mode changes (is_offline).
-        session_expiring: Emitted once per session, EXPIRY_WARNING before it expires
-            (expires_at).
+        session_expiring: Emitted ahead of the session's expiry, once per idle
+            stretch (expires_at).
         session_resumed: Emitted instead of user_changed when the signed-in user logs
             in again (new_user): tokens and service keys are swapped, nothing is reset.
+
+    The session limit is an inactivity limit: keyboard and mouse input in Lightfall
+    (``note_activity``, fed by ``auth.activity.ActivityWatcher``) restarts it.
 
     An expired session is not a logout. The state becomes ``EXPIRED``, the user stays
     ``current_user`` and nothing is torn down; permission checks are answered as for a
@@ -223,6 +226,9 @@ class SessionManager(QObject):
         )
         # The session whose coming expiry has been announced (session_expiring).
         self._expiring_announced_for: Session | None = None
+        # How long the session lasts without input; taken from the session's
+        # expires_at when it is attached. note_activity() pushes expires_at out by it.
+        self._idle_limit: timedelta | None = None
         # True while attach_session swaps one user's session for another's.
         self._replacing_session = False
         self._expiry_timer.start()
@@ -301,8 +307,39 @@ class SessionManager(QObject):
             self._expiry_check_requested.emit()
         return ANONYMOUS_USER
 
+    @property
+    def idle_limit(self) -> timedelta | None:
+        """How long the session lasts without input (None: it does not expire)."""
+        return self._idle_limit
+
+    def _warning_window(self) -> timedelta:
+        """How far ahead of expiry to warn: EXPIRY_WARNING, less for short limits."""
+        if self._idle_limit is None:
+            return self.EXPIRY_WARNING
+        return min(self.EXPIRY_WARNING, self._idle_limit / 4)
+
+    def note_activity(self, now: datetime | None = None) -> None:
+        """The user typed or clicked in Lightfall: restart the inactivity limit.
+
+        The session limit is an inactivity limit: each input moves ``expires_at``
+        to ``idle_limit`` from now. Running plans, agents and services are not
+        activity. A session that has already run out is not revived (that takes a
+        login); service keys keep their own lifetime. GUI thread only.
+        """
+        session = self._session
+        if (session is None or self._idle_limit is None
+                or self._state != AuthState.AUTHENTICATED
+                or session.user.expires_at is None):
+            return
+        now = now or datetime.now(UTC)
+        if now > session.user.expires_at:
+            return
+        session.user.expires_at = now + self._idle_limit
+        session.last_activity = now
+        self._expiring_announced_for = None  # warn again after the next idle stretch
+
     def check_session_expiry(self, now: datetime | None = None) -> None:
-        """Warn EXPIRY_WARNING before the session expires; move to EXPIRED when it has.
+        """Warn ahead of the session's expiry; move to EXPIRED when it has run out.
 
         Runs on the GUI thread, from the expiry timer and when a permission check
         finds the session expired. Expiry changes the state only: no keys are
@@ -321,7 +358,7 @@ class SessionManager(QObject):
                 "to restore permissions.", session.user.username, expires_at.isoformat(),
             )
             self._set_state(AuthState.EXPIRED)
-        elif (expires_at - now <= self.EXPIRY_WARNING
+        elif (expires_at - now <= self._warning_window()
               and self._expiring_announced_for is not session):
             self._expiring_announced_for = session
             logger.warning(
@@ -769,6 +806,10 @@ class SessionManager(QObject):
                 self._end_session()
 
             self._session = session
+            expires_at = session.user.expires_at
+            self._idle_limit = (
+                expires_at - datetime.now(UTC) if expires_at is not None else None
+            )
             if session.token:
                 self._mint_all_service_keys(session.token)
             self._set_state(AuthState.AUTHENTICATED)
@@ -872,6 +913,7 @@ class SessionManager(QObject):
         old_user = self._session.user
         self._session = None
         self._expiring_announced_for = None
+        self._idle_limit = None
         with self._keys_lock:
             self._service_keys.clear()
             self._service_key_urls.clear()

@@ -1033,6 +1033,9 @@ def main() -> int:
     # Setup session expiry handler
     with startup_timeline.phase("setup_session_expiry_handler"):
         _setup_session_expiry_handler(window)
+        from lightfall.auth.activity import ActivityWatcher
+
+        ActivityWatcher.install()
 
     # Wire the post-login plugin wave. start_loading() is deferred (see
     # _setup_plugins) so only login-window plugins load before login. The main

@@ -70,12 +70,23 @@ Panels** menu.
 
 ### Duration
 
-For local accounts, the session duration is configurable in **File → Settings
-→ Login & Session** (15 minutes to 8 hours; the default is 2 hours). Keycloak
-session lifetimes are controlled by the server.
+The session duration is an inactivity limit: a session ends when there has been
+no keyboard or mouse input in Lightfall for that long. It is configurable in
+**File → Settings → Login & Session** (15 minutes to 8 hours; the default is
+2 hours) and applies to every sign-in method. Running plans, agents and services
+do not count as activity.
 
-When a session expires, the login dialog reappears so you can sign in again
-or continue as a guest.
+Shortly before the limit a notice appears; clicking or typing anywhere in
+Lightfall keeps the session open.
+
+When a session expires, the **Session Expired** login dialog appears and the
+status bar shows your name with "(session expired)". Nothing is stopped or
+closed: running plans, queued items, live views and device connections carry on,
+and the window stays as it is. New actions that need permission are refused
+until you log in again.
+
+- Logging in again as the same user resumes the session where it was.
+- Logging in as a different user ends the old session first, as a logout would.
 
 ### Service keys
 
@@ -109,9 +120,10 @@ Sessions are not preserved across application restarts.
 
 ### Session expires earlier than expected
 
-1. Check connectivity to the authentication server.
-2. For Keycloak logins, remember the server's session policy wins over the
-   local duration setting.
+1. The session duration counts time without keyboard or mouse input in
+   Lightfall; a long unattended run does not keep the session open.
+2. Access to Tiled, the logbook and CSM uses service keys with their own
+   lifetime (see Service keys). When those run out, log in again.
 
 ### Guest mode limitations
 

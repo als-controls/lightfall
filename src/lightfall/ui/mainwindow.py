@@ -744,10 +744,10 @@ class LFMainWindow(QMainWindow):
         from lightfall.ui.toast import ToastManager
 
         ToastManager.get_instance().warning(
-            "Session expiring",
-            f"Your session expires at {self._format_expiry(expires_at)} "
-            f"({self._format_time_remaining(expires_at)}). Log in again (User > Login) "
-            "to keep your permissions; running work is not affected.",
+            "Session ending: no activity",
+            f"Your session ends at {self._format_expiry(expires_at)} "
+            f"({self._format_time_remaining(expires_at)}) unless you click or type "
+            "in Lightfall. Running work is not affected either way.",
             duration=30000,
         )
 
@@ -871,7 +871,8 @@ class LFMainWindow(QMainWindow):
         toast_manager = ToastManager.get_instance()
         toast_manager.info(
             "Logged In",
-            f"Session expires at {expires_text} ({duration_text})",
+            f"Session ends after {duration_text.removeprefix('in ')} without keyboard "
+            f"or mouse input (now {expires_text})",
             duration=8000,
         )
 

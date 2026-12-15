@@ -145,8 +145,9 @@ def test_same_user_relogin_resumes(sm):
 
 
 def test_same_user_renewing_early_resumes(sm):
-    sm.attach_session(_session(expires_in_s=300))
+    sm.attach_session(_session())
     seen = _record(sm)
+    sm.session.user.expires_at = datetime.now(UTC) + timedelta(minutes=5)
     sm.check_session_expiry()
     assert len(seen.expiring) == 1
 
@@ -274,3 +275,89 @@ def test_status_bar_shows_expired_user(sm):
     plugin.update()
     assert shown["text"] == "alice (session expired)"
     assert "expired" in shown["tooltip"].lower() and shown["role"] == "error"
+
+
+# --- inactivity limit -------------------------------------------------------
+
+def test_activity_restarts_the_limit(sm):
+    sm.attach_session(_session(expires_in_s=3600))
+    assert abs(sm.idle_limit.total_seconds() - 3600) < 5
+    later = datetime.now(UTC) + timedelta(minutes=50)
+
+    sm.note_activity(now=later)
+
+    assert sm.session.user.expires_at == later + sm.idle_limit
+    sm.check_session_expiry(now=later + timedelta(minutes=30))
+    assert sm.state is AuthState.AUTHENTICATED
+    sm.check_session_expiry(now=later + timedelta(minutes=61))
+    assert sm.state is AuthState.EXPIRED
+
+
+def test_activity_does_not_revive_a_lapsed_or_expired_session(sm):
+    sm.attach_session(_session())
+    sm.session.user.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    sm.note_activity()                      # ran out, timer has not noticed yet
+    assert sm.is_expired
+    sm.check_session_expiry()
+    assert sm.state is AuthState.EXPIRED
+    sm.note_activity()
+    assert sm.is_expired and sm.state is AuthState.EXPIRED
+
+
+def test_activity_rearms_the_warning(sm):
+    sm.attach_session(_session(expires_in_s=3600))
+    seen = _record(sm)
+    t = datetime.now(UTC) + timedelta(minutes=50)
+    sm.check_session_expiry(now=t)
+    assert len(seen.expiring) == 1
+    sm.note_activity(now=t)
+    sm.check_session_expiry(now=t + timedelta(minutes=1))
+    assert len(seen.expiring) == 1          # limit restarted: nothing to warn about
+    sm.check_session_expiry(now=t + timedelta(minutes=50))
+    assert len(seen.expiring) == 2
+
+
+def test_short_limit_warns_late(sm):
+    sm.attach_session(_session(expires_in_s=20 * 60))  # warning window: 5 min
+    seen = _record(sm)
+    sm.check_session_expiry(now=datetime.now(UTC) + timedelta(minutes=10))
+    assert seen.expiring == []
+    sm.check_session_expiry(now=datetime.now(UTC) + timedelta(minutes=16))
+    assert len(seen.expiring) == 1
+
+
+def test_activity_without_a_limit_is_ignored(sm):
+    session = _session()
+    session.user.expires_at = None
+    sm.attach_session(session)
+    sm.note_activity()
+    assert sm.idle_limit is None and sm.session.user.expires_at is None
+
+
+def test_watcher_reports_input_only_and_throttles(sm, qapp, monkeypatch):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QKeyEvent, QMouseEvent
+    from PySide6.QtWidgets import QWidget
+
+    from lightfall.auth.activity import ActivityWatcher
+
+    calls = []
+    monkeypatch.setattr(sm, "note_activity", lambda: calls.append(1))
+    watcher = ActivityWatcher()
+    qapp.installEventFilter(watcher)
+    widget = QWidget()
+    try:
+        move = QMouseEvent(QEvent.Type.MouseMove, QPointF(1, 1), QPointF(1, 1),
+                           Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                           Qt.KeyboardModifier.NoModifier)
+        key = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier)
+        qapp.sendEvent(widget, move)
+        assert calls == []                  # movement is not activity
+        qapp.sendEvent(widget, key)
+        qapp.sendEvent(widget, key)
+        assert calls == [1]                 # throttled
+        watcher._last = float("-inf")
+        qapp.sendEvent(widget, key)
+        assert calls == [1, 1]
+    finally:
+        qapp.removeEventFilter(watcher)
