@@ -408,3 +408,57 @@ def test_automatic_compaction_mid_turn_is_not_a_prompt_echo():
     ])))
     assert any(isinstance(e, CompactedEvent) and e.trigger == "auto" for e in events)
     assert _names(events).count("PromptAcceptedEvent") == 1
+
+
+# --- prompts with images ------------------------------------------------------------------
+
+def test_prompt_with_an_image_is_sent_as_blocks_and_its_echo_is_recognised(tmp_path, monkeypatch):
+    from lightfall.agents import attachments as att
+
+    monkeypatch.setattr(att, "attachments_dir", lambda: tmp_path)
+    picture = tmp_path / "shot.png"
+    picture.write_bytes(b"\x89PNG")
+    prompt = att.compose("what is this?", [att.Attachment("image", "Window", path=str(picture))])
+    sent = []
+
+    class _C(_Client):
+        async def query(self, prompt):
+            sent.append([m async for m in prompt] if not isinstance(prompt, str) else prompt)
+
+    text = att.split_images(prompt)[0]
+    backend = ClaudeCodeBackend(_C([
+        _init(),
+        # The CLI's echo of a block prompt: a list holding only the text.
+        UserMessage(content=[TextBlock(text=text)]),
+        AssistantMessage(content=[TextBlock(text="A window.")], model="m"),
+        _result(),
+    ]))
+
+    async def go():
+        await backend.send(prompt)
+        return [e async for e in backend.events(lambda: False)]
+
+    events = asyncio.run(go())
+    (message,) = sent[0]
+    kinds = [b["type"] for b in message["message"]["content"]]
+    assert kinds == ["text", "image"]
+    assert message["message"]["content"][0]["text"] == text
+    assert _names(events).count("PromptAcceptedEvent") == 1
+
+
+def test_text_only_prompt_is_still_sent_as_a_string():
+    sent = []
+
+    class _C(_Client):
+        async def query(self, prompt):
+            sent.append(prompt)
+
+    asyncio.run(ClaudeCodeBackend(_C([])).send('<attached label="f">\nabc\n</attached>'))
+    assert sent == ['<attached label="f">\nabc\n</attached>']
+
+
+def test_block_list_user_messages_are_not_echoes_unless_sent():
+    msgs = [_init(), UserMessage(content=[TextBlock(text="[Request interrupted by user]")]),
+            _result()]
+    events = _all_events(ClaudeCodeBackend(_Client(msgs)))
+    assert _names(events).count("PromptAcceptedEvent") == 0
