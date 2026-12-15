@@ -445,11 +445,16 @@ class KeycloakAuthProvider(AuthProvider):
         """The saved sign-in "Continue as <name>" would use, if it is offered.
 
         None when the feature is switched off, nothing is saved for this realm,
-        or this display can't run the embedded login window (VNC / remote X).
+        the Lightfall session that saved it has run out (inactivity limit or a
+        required re-login: a password is needed again), or this display can't run
+        the embedded login window (VNC / remote X).
         """
         if not resume_enabled() or self._is_remote_display():
             return None
-        return load_stash(self._config.issuer)
+        stash = load_stash(self._config.issuer)
+        if stash is not None and stash.session_lapsed:
+            return None
+        return stash
 
     async def authenticate(
         self,

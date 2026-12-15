@@ -797,15 +797,24 @@ def _setup_session_expiry_handler(window: LFMainWindow) -> None:
 
     session_manager = SessionManager.get_instance()
 
-    def on_session_expired() -> None:
+    showing = {"dialog": False}
+
+    def on_session_expired(message: str | None = None) -> None:
         """Show login dialog when session expires."""
-        dialog = LoginDialog(
-            parent=window,
-            title="Session Expired",
-            allow_guest=True,
-            show_on_expiry=True,
-        )
-        dialog.exec()
+        if showing["dialog"]:
+            return
+        showing["dialog"] = True
+        try:
+            dialog = LoginDialog(
+                parent=window,
+                title="Session Expired",
+                message=message,
+                allow_guest=True,
+                show_on_expiry=True,
+            )
+            dialog.exec()
+        finally:
+            showing["dialog"] = False
 
     # Connect to state changed to detect session expiry and update Sentry context
     def on_state_changed(new_state, old_state) -> None:
@@ -820,9 +829,19 @@ def _setup_session_expiry_handler(window: LFMainWindow) -> None:
                     username=user.username,
                     roles=user.roles,
                 )
+        elif new_state == AuthState.EXPIRED:
+            # Not a logout: the user and everything they started stay as they are.
+            name = session_manager.current_user.display_name
+            logger.info("Session expired, showing login dialog")
+            on_session_expired(
+                f"The session for {name} has expired. Log in again to continue.\n"
+                "Anything already running keeps running."
+            )
         elif old_state == AuthState.AUTHENTICATED and new_state == AuthState.UNAUTHENTICATED:
             # Session expired or was invalidated - clear Sentry user context
             sentry_clear_user()
+            if session_manager.replacing_session or session_manager.session is not None:
+                return  # another user is logging in over the old session
             logger.info("Session ended, showing login dialog")
             on_session_expired()
 
@@ -1014,6 +1033,9 @@ def main() -> int:
     # Setup session expiry handler
     with startup_timeline.phase("setup_session_expiry_handler"):
         _setup_session_expiry_handler(window)
+        from lightfall.auth.activity import ActivityWatcher
+
+        ActivityWatcher.install()
 
     # Wire the post-login plugin wave. start_loading() is deferred (see
     # _setup_plugins) so only login-window plugins load before login. The main

@@ -50,6 +50,9 @@ def authorize_submit(name: str, kwargs: dict[str, Any]) -> str | None:
         return None
     user = session.current_user
     who = getattr(user, "username", None) or "the current session"
+    if session.is_expired:
+        return (f"Permission denied: SCAN_RUN required to run '{name}' "
+                f"(the session for {who} has expired; log in again)")
     return (f"Permission denied: SCAN_RUN required to run '{name}' "
             f"({who} is not allowed to run plans; sign in with a user account)")
 
@@ -57,7 +60,8 @@ def authorize_submit(name: str, kwargs: dict[str, Any]) -> str | None:
 def submitter_metadata() -> dict[str, Any]:
     """Start-document metadata naming who is signed in."""
     session = _session()
-    if not session.is_authenticated:
+    # An expired session still names its user: runs queued before the expiry are theirs.
+    if not (session.is_authenticated or session.is_expired):
         return {"submitted_by": "anonymous"}
     user = session.current_user
     return {"submitted_by": getattr(user, "username", "") or "unknown"}
@@ -81,8 +85,13 @@ def agent_denial(permission_name: str = "SCAN_RUN") -> str | None:
     """Refusal for an agent tool when the session lacks *permission_name*, else None."""
     from lightfall.auth.policy import Permission
 
-    if _session().check_permission(getattr(Permission, permission_name)):
+    session = _session()
+    if session.check_permission(getattr(Permission, permission_name)):
         return None
+    if session.is_expired:
+        return (f"Permission denied: {permission_name} required, and the user's session "
+                "has expired. Ask the user to log in again (the Session Expired prompt, "
+                "or User > Login), and do not work around the refusal.")
     return (f"Permission denied: {permission_name} required. This session may not do "
             "this; ask the user to sign in with an account that can, and do not work "
             "around the refusal.")

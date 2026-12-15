@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from lightfall.auth.policy import Permission, PolicyEngine, Role
 from lightfall.auth.service_key import MintedKey, mint_service_key, revoke_service_key
@@ -32,6 +32,7 @@ class AuthState(Enum):
     AUTHENTICATING = auto()  # Auth in progress
     AUTHENTICATED = auto()  # Successfully authenticated
     OFFLINE = auto()  # Network unavailable, restricted mode
+    EXPIRED = auto()  # Session ran out; same user is kept until a new login or logout
     ERROR = auto()  # Authentication error occurred
 
 
@@ -146,6 +147,20 @@ class SessionManager(QObject):
         state_changed: Emitted when auth state changes (new_state, old_state).
         user_changed: Emitted when user changes (new_user).
         offline_mode_changed: Emitted when offline mode changes (is_offline).
+        session_expiring: Emitted ahead of the session's expiry, once per idle
+            stretch (expires_at).
+        session_resumed: Emitted instead of user_changed when the signed-in user logs
+            in again (new_user): tokens and service keys are swapped, nothing is reset.
+
+    The session limit is an inactivity limit: keyboard and mouse input in Lightfall
+    (``note_activity``, fed by ``auth.activity.ActivityWatcher``) restarts it. It
+    never runs past ``relogin_deadline``, which falls ahead of the earliest service
+    key's expiry so that a re-login renews the keys while they still work.
+
+    An expired session is not a logout. The state becomes ``EXPIRED``, the user stays
+    ``current_user`` and nothing is torn down; permission checks are answered as for a
+    guest until the same user logs in again (a resume) or someone else does (a full
+    reset through ``UNAUTHENTICATED``).
 
     Example:
         >>> manager = SessionManager()
@@ -158,6 +173,11 @@ class SessionManager(QObject):
     state_changed = Signal(AuthState, AuthState)  # new, old
     user_changed = Signal(User)
     offline_mode_changed = Signal(bool)
+    session_expiring = Signal(object)  # expires_at
+    session_resumed = Signal(User)
+    # Asks the GUI thread to run check_session_expiry (a permission check on any
+    # thread can be the first to notice). Always queued: listeners open a dialog.
+    _expiry_check_requested = Signal()
     # Service-key expiry (auth-v2 keys are minted once, at login, with no renewal).
     # Each fires once per minted key: (service, expires_at).
     service_key_expiring = Signal(str, object)
@@ -202,6 +222,22 @@ class SessionManager(QObject):
         self._expiry_timer = QTimer(self)
         self._expiry_timer.setInterval(self.EXPIRY_CHECK_INTERVAL_MS)
         self._expiry_timer.timeout.connect(self.check_service_key_expiry)
+        self._expiry_timer.timeout.connect(self.check_session_expiry)
+        self._expiry_check_requested.connect(
+            self.check_session_expiry, Qt.ConnectionType.QueuedConnection
+        )
+        # The session whose coming expiry has been announced (session_expiring).
+        self._expiring_announced_for: Session | None = None
+        # How long the session lasts without input; taken from the session's
+        # expires_at when it is attached. note_activity() pushes expires_at out by it.
+        self._idle_limit: timedelta | None = None
+        # The session ends here whatever the activity, so the user logs in again
+        # (and new service keys are minted) before the current keys run out.
+        self._relogin_deadline: datetime | None = None
+        # time.monotonic() of the last write of the session limit to the SSO stash.
+        self._limit_recorded_at = float("-inf")
+        # True while attach_session swaps one user's session for another's.
+        self._replacing_session = False
         self._expiry_timer.start()
 
         # Reconnection timer for offline mode
@@ -244,10 +280,151 @@ class SessionManager(QObject):
 
     @property
     def current_user(self) -> User:
-        """Current user (anonymous if not authenticated)."""
-        if self._session and self._session.is_valid:
+        """The signed-in user (anonymous if there is none).
+
+        An expired session keeps its user, so the UI and run metadata still name
+        them; what they may do is decided by the permission checks, which treat an
+        expired session as a guest.
+        """
+        if self._session is not None:
             return self._session.user
         return ANONYMOUS_USER
+
+    @property
+    def replacing_session(self) -> bool:
+        """Whether a different user's login is replacing the session right now.
+
+        The ``UNAUTHENTICATED`` this passes through is part of a login, so listeners
+        that prompt for one should not.
+        """
+        return self._replacing_session
+
+    @property
+    def is_expired(self) -> bool:
+        """Whether there is a session and it has run out."""
+        return self._session is not None and not self._session.is_valid
+
+    def _permission_user(self) -> User:
+        """The user permission checks are answered for: a guest once expired."""
+        if self._session is None:
+            return ANONYMOUS_USER
+        if self._session.is_valid:
+            return self._session.user
+        if self._state == AuthState.AUTHENTICATED:
+            self._expiry_check_requested.emit()
+        return ANONYMOUS_USER
+
+    @property
+    def idle_limit(self) -> timedelta | None:
+        """How long the session lasts without input (None: it does not expire)."""
+        return self._idle_limit
+
+    @property
+    def relogin_deadline(self) -> datetime | None:
+        """When a re-login is required so service keys are renewed before they expire."""
+        return self._relogin_deadline
+
+    # A re-login is required this share of a key's lifetime before it expires
+    # (at least RELOGIN_MARGIN_MIN, at most half the lifetime).
+    RELOGIN_MARGIN_FRACTION = 0.1
+    RELOGIN_MARGIN_MIN = timedelta(minutes=15)
+
+    def _key_relogin_deadline(self, now: datetime) -> datetime | None:
+        """The earliest "log in again by" over the cached service keys, or None."""
+        with self._keys_lock:
+            keys = list(self._service_keys.values())
+        deadlines = []
+        for minted in keys:
+            if minted.expires_at is None or minted.expires_at <= now:
+                continue
+            life = minted.expires_at - now
+            margin = min(max(life * self.RELOGIN_MARGIN_FRACTION, self.RELOGIN_MARGIN_MIN),
+                         life / 2)
+            deadlines.append(minted.expires_at - margin)
+        return min(deadlines, default=None)
+
+    def _record_session_limit(self, *, force: bool = False) -> None:
+        """Tell the saved Keycloak sign-in when this session runs out.
+
+        "Continue as <name>" is offered only until then. Written at login and at
+        most once a minute as activity moves the limit (so the recorded time can
+        trail the real one by a minute, on the strict side).
+        """
+        import time
+
+        session = self._session
+        if session is None or session.user.expires_at is None:
+            return
+        if not force and time.monotonic() - self._limit_recorded_at < 60:
+            return
+        self._limit_recorded_at = time.monotonic()
+        try:
+            from lightfall.auth.sso_stash import set_session_limit
+
+            set_session_limit(session.user.username, session.user.expires_at.timestamp())
+        except Exception as e:
+            logger.debug("Could not record the session limit for Continue-as: {}", e)
+
+    def _warning_window(self) -> timedelta:
+        """How far ahead of expiry to warn: EXPIRY_WARNING, less for short limits."""
+        if self._idle_limit is None:
+            return self.EXPIRY_WARNING
+        return min(self.EXPIRY_WARNING, self._idle_limit / 4)
+
+    def note_activity(self, now: datetime | None = None) -> None:
+        """The user typed or clicked in Lightfall: restart the inactivity limit.
+
+        The session limit is an inactivity limit: each input moves ``expires_at``
+        to ``idle_limit`` from now. Running plans, agents and services are not
+        activity. A session that has already run out is not revived (that takes a
+        login), and the limit never moves past ``relogin_deadline``. GUI thread only.
+        """
+        session = self._session
+        if (session is None or self._idle_limit is None
+                or self._state != AuthState.AUTHENTICATED
+                or session.user.expires_at is None):
+            return
+        now = now or datetime.now(UTC)
+        if now > session.user.expires_at:
+            return
+        expires_at = now + self._idle_limit
+        if self._relogin_deadline is not None:
+            expires_at = min(expires_at, self._relogin_deadline)
+        if expires_at <= session.user.expires_at:
+            return  # already at the re-login deadline
+        session.user.expires_at = expires_at
+        session.last_activity = now
+        self._record_session_limit()
+        self._expiring_announced_for = None  # warn again after the next idle stretch
+
+    def check_session_expiry(self, now: datetime | None = None) -> None:
+        """Warn ahead of the session's expiry; move to EXPIRED when it has run out.
+
+        Runs on the GUI thread, from the expiry timer and when a permission check
+        finds the session expired. Expiry changes the state only: no keys are
+        revoked and nothing is torn down.
+        """
+        session = self._session
+        if session is None or self._state != AuthState.AUTHENTICATED:
+            return
+        expires_at = session.user.expires_at
+        if expires_at is None:
+            return
+        now = now or datetime.now(UTC)
+        if now > expires_at:
+            logger.warning(
+                "Session for '{}' expired at {}. Running work continues; log in again "
+                "to restore permissions.", session.user.username, expires_at.isoformat(),
+            )
+            self._set_state(AuthState.EXPIRED)
+        elif (expires_at - now <= self._warning_window()
+              and self._expiring_announced_for is not session):
+            self._expiring_announced_for = session
+            logger.warning(
+                "Session for '{}' expires at {}. Log in again before then.",
+                session.user.username, expires_at.isoformat(),
+            )
+            self.session_expiring.emit(expires_at)
 
     @property
     def is_authenticated(self) -> bool:
@@ -652,6 +829,12 @@ class SessionManager(QObject):
         API keys (auth-v2, see _mint_all_service_keys), transition to
         AUTHENTICATED, and emit user_changed.
 
+        When the user who is already signed in (session live or expired) logs in
+        again, this is a resume: the session and keys are replaced and
+        ``session_resumed`` is emitted instead of ``user_changed``, so nothing that
+        belongs to the session is reset. A different user logging in over a session
+        (live or expired) ends that session first, as a logout would.
+
         The mint round runs synchronously — this method is meant to be
         called from a background thread (LoginDialog runs login in a
         QThreadFuture; ``login()`` wraps the call in ``asyncio.to_thread``).
@@ -660,11 +843,49 @@ class SessionManager(QObject):
         Failure of any individual service mint is logged and swallowed.
         Logging in degrades but does not fail per the auth-v2 spec.
         """
-        self._session = session
-        if session.token:
-            self._mint_all_service_keys(session.token)
-        self._set_state(AuthState.AUTHENTICATED)
-        self.user_changed.emit(session.user)
+        previous = self._session
+        resuming = (
+            previous is not None
+            and self._state in (AuthState.AUTHENTICATED, AuthState.EXPIRED)
+            and previous.user.username == session.user.username
+        )
+        switching = (
+            previous is not None
+            and not resuming
+            and self._state in (AuthState.AUTHENTICATED, AuthState.EXPIRED)
+        )
+        self._replacing_session = switching
+        try:
+            if switching:
+                logger.info(
+                    "'{}' logs in over the session of '{}': resetting",
+                    session.user.username, previous.user.username,
+                )
+                self.revoke_unleased_service_keys()
+                self._end_session()
+
+            self._session = session
+            expires_at = session.user.expires_at
+            self._idle_limit = (
+                expires_at - datetime.now(UTC) if expires_at is not None else None
+            )
+            if session.token:
+                self._mint_all_service_keys(session.token)
+            now = datetime.now(UTC)
+            self._relogin_deadline = self._key_relogin_deadline(now)
+            if self._relogin_deadline is not None and (
+                expires_at is None or self._relogin_deadline < expires_at
+            ):
+                session.user.expires_at = self._relogin_deadline
+            self._record_session_limit(force=True)
+            self._set_state(AuthState.AUTHENTICATED)
+        finally:
+            self._replacing_session = False
+        if resuming:
+            logger.info("Session resumed for '{}'", session.user.username)
+            self.session_resumed.emit(session.user)
+        else:
+            self.user_changed.emit(session.user)
 
     async def login(
         self,
@@ -687,7 +908,11 @@ class SessionManager(QObject):
             self._set_state(AuthState.ERROR)
             return False
 
-        self._set_state(AuthState.AUTHENTICATING)
+        # A login over an expired session leaves the state alone until it succeeds:
+        # a failed or cancelled attempt must not look like a logout.
+        was_expired = self._state == AuthState.EXPIRED
+        if not was_expired:
+            self._set_state(AuthState.AUTHENTICATING)
 
         try:
             session = await self._provider.authenticate(
@@ -709,12 +934,14 @@ class SessionManager(QObject):
 
                 return True
             else:
-                self._set_state(AuthState.UNAUTHENTICATED)
+                if not was_expired:
+                    self._set_state(AuthState.UNAUTHENTICATED)
                 return False
 
         except Exception as e:
             logger.error("Authentication failed: {}", e)
-            self._set_state(AuthState.ERROR)
+            if not was_expired:
+                self._set_state(AuthState.ERROR)
             return False
 
     async def logout(self) -> None:
@@ -739,8 +966,21 @@ class SessionManager(QObject):
             finally:
                 self._id_token_for_logout = None
 
+        self._end_session()
+
+    def _end_session(self) -> None:
+        """Drop the session and everything tied to it; announce the logout.
+
+        The shared tail of ``logout()`` and of a different user logging in over an
+        expired session. The caller revokes service keys first.
+        """
+        if self._session is None:
+            return
         old_user = self._session.user
         self._session = None
+        self._expiring_announced_for = None
+        self._idle_limit = None
+        self._relogin_deadline = None
         with self._keys_lock:
             self._service_keys.clear()
             self._service_key_urls.clear()
@@ -884,7 +1124,7 @@ class SessionManager(QObject):
                 return False
 
         return self._policy_engine.check_permission(
-            self.current_user,
+            self._permission_user(),
             permission,
             context,
         )
@@ -908,11 +1148,15 @@ class SessionManager(QObject):
         if self._offline_mode and not self.check_permission(permission, context):
             raise PermissionError("Operation not permitted in offline mode")
 
-        self._policy_engine.require_permission(
-            self.current_user,
-            permission,
-            context,
-        )
+        user = self._permission_user()
+        if self.is_expired and not self._policy_engine.check_permission(
+            user, permission, context
+        ):
+            raise PermissionError(
+                f"The session for '{self.current_user.username}' has expired: log in "
+                f"again to continue ({permission.name} required)"
+            )
+        self._policy_engine.require_permission(user, permission, context)
 
     def get_user_permissions(self) -> set[Permission]:
         """Get all permissions for the current user."""
@@ -926,7 +1170,7 @@ class SessionManager(QObject):
                 Permission.PANEL_VIEW_BASIC,
                 Permission.LOGBOOK_VIEW,
             }
-        return self._policy_engine.get_user_permissions(self.current_user)
+        return self._policy_engine.get_user_permissions(self._permission_user())
 
     def update_activity(self) -> None:
         """Update session activity timestamp."""

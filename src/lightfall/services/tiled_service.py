@@ -1014,10 +1014,18 @@ class TiledService(QObject):
             return
 
         if new_state == AuthState.AUTHENTICATED:
+            if old_state == AuthState.EXPIRED and self.is_connected:
+                # Same user logged in again: the live client picks up the new
+                # session key per request, so the connection (and writer) stay.
+                logger.info("Session resumed, keeping the Tiled connection")
+                return
             # User logged in - connect to Tiled
             logger.info("User authenticated, connecting to Tiled")
             self.connect_async()
-        elif old_state == AuthState.AUTHENTICATED:
+        elif new_state == AuthState.EXPIRED:
+            # Not a logout: runs in progress keep writing with their session key.
+            logger.info("Session expired, keeping the Tiled connection")
+        elif old_state in (AuthState.AUTHENTICATED, AuthState.EXPIRED):
             # User logged out - disconnect from Tiled
             logger.info("User logged out, disconnecting from Tiled")
             self.disconnect_tiled()
