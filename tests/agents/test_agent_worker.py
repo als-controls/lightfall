@@ -191,3 +191,17 @@ def test_stream_ending_without_result_still_ends_the_turn(qtbot):
     finally:
         w.stop()
         w.wait(3000)
+
+
+def test_compacted_event_reaches_its_signal(qtbot):
+    from lightfall.agents.backend import CompactedEvent
+
+    w = AgentWorker(_FakeBackend([CompactedEvent("manual", 100, 10), TurnResultEvent({})]))
+    seen = []
+    w.compacted.connect(seen.append)
+    try:
+        _run(qtbot, w, wait_signal=w.query_completed)
+        assert seen == [{"trigger": "manual", "pre_tokens": 100, "post_tokens": 10}]
+    finally:
+        w.stop()
+        w.wait(3000)

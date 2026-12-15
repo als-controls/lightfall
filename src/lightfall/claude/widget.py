@@ -32,7 +32,7 @@ from lightfall.claude.widgets.task_card import TaskCard
 from lightfall.claude.widgets.work_proposal import WorkProposalWidget
 from lightfall.ui.preferences.claude_settings import ClaudeSettingsProvider
 from lightfall.ui.theme import scaled_pt
-from lightfall.utils.crash_diagnostics import gui_thread_only
+from lightfall.utils.crash_diagnostics import gui_thread_only, safe_call
 from lightfall.utils.logging import logger
 
 
@@ -497,6 +497,42 @@ class ClaudeAssistantWidget(QWidget):
 
         layout.addLayout(input_layout)
 
+        # Context meter: how full the assistant's context is, and Compact.
+        # Hidden until the backend reports a reading.
+        from PySide6.QtWidgets import QProgressBar
+
+        self._context_row = QWidget()
+        context_layout = QHBoxLayout(self._context_row)
+        context_layout.setContentsMargins(0, 0, 0, 0)
+        context_layout.setSpacing(8)
+        self._context_bar = QProgressBar()
+        self._context_bar.setRange(0, 100)
+        self._context_bar.setTextVisible(False)
+        self._context_bar.setFixedSize(96, 6)
+        self._context_bar.setAccessibleName("Context used")
+        context_layout.addWidget(self._context_bar)
+        self._context_label = QLabel()
+        context_layout.addWidget(self._context_label)
+        context_layout.addStretch(1)
+        self.compact_button = QToolButton()
+        self.compact_button.setText("Compact")
+        self.compact_button.setIcon(qta.icon("mdi6.arrow-collapse-vertical"))
+        self.compact_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.compact_button.setAutoRaise(True)
+        self.compact_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.compact_button.setToolTip(
+            "Replace the conversation so far with a summary to free up context.\n"
+            "The assistant keeps the gist but loses the detail of earlier steps."
+        )
+        self.compact_button.clicked.connect(self._compact)
+        context_layout.addWidget(self.compact_button)
+        self._context_row.hide()
+        layout.addWidget(self._context_row)
+        self._context_reading = None  # latest ContextReading
+        self._context_warned = False  # the high-use notice was shown for this fill-up
+        self._compact_note: QLabel | None = None  # "Compacting..." line awaiting its result
+        self._compacted: tuple | None = None  # (note, text, tokens before) awaiting a reading
+
         # Track busy state for button toggling
         self._is_busy = False
         # Store default placeholder for restoration
@@ -594,6 +630,14 @@ class ClaudeAssistantWidget(QWidget):
         self.agent.partial_thinking.connect(self._on_partial_thinking)
         self.agent.partial_block_finished.connect(self._on_partial_block_finished)
 
+        # Context meter; absent on older or fake agents.
+        for name, slot in (("context_usage", self._on_context_usage),
+                           ("compacted", self._on_compacted),
+                           ("cockpit_reset", self._reset_context_meter)):
+            signal = getattr(self.agent, name, None)
+            if signal is not None:
+                signal.connect(slot)
+
         # Task tool subagent progress
         self.agent.task_started.connect(self._on_task_started)
         self.agent.task_progress.connect(self._on_task_progress)
@@ -686,6 +730,95 @@ class ClaudeAssistantWidget(QWidget):
             self.send_button.setEnabled(False)  # Disable while cancelling
         else:
             self._append_system_message("No query to cancel")
+
+    # --- Context meter / compact ---
+
+    @Slot(dict)
+    def _on_context_usage(self, info: dict) -> None:
+        """Show the latest context-window reading; warn once when it runs high."""
+        from lightfall.claude.cockpit import CONTEXT_WARN_PCT, ContextReading, tokens_text
+
+        reading = ContextReading.from_usage(info)
+        if reading is None:
+            return
+        if self._compacted is not None:
+            note, text, before = self._compacted
+            self._compacted = None
+            if before and reading.total is not None:
+                safe_call(note, "setText", f"{text} Context went from "
+                          f"{tokens_text(before)} to {tokens_text(reading.total)} tokens.")
+        self._context_reading = reading
+        self._context_bar.setValue(min(100, round(reading.pct)))
+        self._context_label.setText(reading.label())
+        self._context_label.setToolTip(reading.tooltip())
+        self._context_bar.setToolTip(reading.tooltip())
+        colors = self._get_theme_colors()
+        chunk = {"ok": colors["system"], "warn": "#d9912b", "high": colors["error"]}[reading.level]
+        self._context_bar.setStyleSheet(
+            "QProgressBar { border: none; border-radius: 3px; "
+            "background: palette(mid); }"
+            f"QProgressBar::chunk {{ border-radius: 3px; background: {chunk}; }}"
+        )
+        text = colors["system"] if reading.level == "ok" else chunk
+        self._context_label.setStyleSheet(
+            f"QLabel {{ color: {text}; font-size: {scaled_pt(8)}pt; }}"
+        )
+        self.compact_button.setVisible(self._can_compact())
+        self._context_row.show()
+        if reading.level == "high" and not self._context_warned:
+            self._context_warned = True
+            if self._can_compact():
+                self._append_system_message(reading.warning())
+        elif reading.pct < CONTEXT_WARN_PCT:
+            self._context_warned = False  # compacted or reset: warn again next time
+
+    def _can_compact(self) -> bool:
+        return bool(getattr(self.backend_info.caps, "compact", False)) and callable(
+            getattr(self.agent, "compact", None))
+
+    @Slot()
+    def _compact(self) -> None:
+        """Ask the assistant to summarize the conversation so far."""
+        if not self._can_compact():
+            return
+        if not self._can_send_now() or self.agent.is_busy():
+            self.placeholder_flash("Compact when this turn has finished", 2500)
+            return
+        self._compact_note = self._append_system_message("Compacting the conversation…")
+        self._turn_errored = False
+        self._set_busy_state(True, "Compacting the conversation...")
+        self.query_started.emit()
+        if not self.agent.compact():
+            self._compact_note.setText("Could not compact the conversation right now")
+            self._compact_note = None
+            self._set_busy_state(False)
+
+    @Slot(dict)
+    def _on_compacted(self, info: dict) -> None:
+        """The backend summarized the conversation (asked for, or on its own)."""
+        note, self._compact_note = self._compact_note, None
+        if info.get("trigger") == "manual":
+            text = "Conversation compacted."
+            if note is not None:
+                safe_call(note, "setText", text)
+            else:
+                note = self._append_system_message(text)
+        else:
+            text = ("The conversation filled the assistant's context and was summarized "
+                    "automatically. It may have lost detail from earlier steps.")
+            note = self._append_system_message(text)
+        # The next reading says what it saved; the backend's own figures leave
+        # out the fixed part of the context (instructions, tools).
+        before = self._context_reading.total if self._context_reading else None
+        self._compacted = (note, text, before)
+
+    @Slot()
+    def _reset_context_meter(self) -> None:
+        self._context_reading = None
+        self._context_warned = False
+        self._compact_note = None
+        self._compacted = None
+        self._context_row.hide()
 
     # --- Stop after this step / stop now ---
 
@@ -1380,6 +1513,7 @@ class ClaudeAssistantWidget(QWidget):
             self.stop_menu_button.setVisible(accept_input)
             self.reset_button.setEnabled(False)
             self.tune_button.setEnabled(False)
+            self.compact_button.setEnabled(False)
         else:
             # Enable input, restore placeholder, change button back
             self.input_field.setEnabled(True)
@@ -1390,6 +1524,10 @@ class ClaudeAssistantWidget(QWidget):
             self.stop_menu_button.hide()
             self.reset_button.setEnabled(True)
             self.tune_button.setEnabled(True)
+            self.compact_button.setEnabled(True)
+            if self._compact_note is not None:  # the turn ended without a summary
+                safe_call(self._compact_note, "setText", "Nothing was compacted")
+                self._compact_note = None
             self.input_field.setFocus()
 
     @Slot(str)

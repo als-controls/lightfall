@@ -87,6 +87,26 @@ The assistant sees the same application state you do — the panel registry,
 the device catalog, the plan registry, run history — so its answers are about
 *your* session, not generic Bluesky advice.
 
+### Context meter and Compact
+
+The assistant can only hold so much of a conversation at once. After its first reply
+a thin meter appears under the input box: **Context 62% · 124k of 200k**. It turns
+amber at 70% and red at 85%, and the chat shows a one-line notice the first time it
+goes red.
+
+When the context fills up, the assistant summarizes the earlier conversation on its own
+and carries on from the summary. That can happen in the middle of a long job, and the
+summary keeps the gist but not every detail (exact positions it read, the wording of
+what you asked). To choose the moment yourself, press **Compact** next to the meter
+while the assistant is idle, for example before you start a long scan or alignment.
+The chat then shows how far the context dropped. In a short conversation there is
+little to gain: most of the context is the assistant's fixed instructions and tools,
+which compacting does not shrink.
+
+If the assistant compacts on its own, the chat says so. **Reset conversation** (the
+broom) starts again from nothing instead. Compact is available with the Claude backend;
+the meter and button do not appear with Gemini Enterprise (agy).
+
 ## Approval prompts
 
 The assistant's tools follow a whitelist design: **read-only tools run
