@@ -47,7 +47,12 @@ BUILTIN_PERMISSION_IDS: dict[str, str] = {
     # Claude's subagent tool, so the same approval rules apply.
     "invoke_subagent": "Task",
 }
-AGY_BUILTIN_TOOLS: tuple[str, ...] = tuple(BUILTIN_PERMISSION_IDS)
+# Names gated if agy reports them but not offered by name: agy 1.5 resolves
+# ``replace_file_content`` and ``edit_file`` to the same tool and refuses to start
+# an agent that lists both ("tool name conflict ... edit_file", seen on 1.5.23).
+_ALIASES = frozenset({"edit_file"})
+AGY_BUILTIN_TOOLS: tuple[str, ...] = tuple(
+    name for name in BUILTIN_PERMISSION_IDS if name not in _ALIASES)
 SUBAGENT_TOOL = "invoke_subagent"
 
 # Display-only keys agy adds to every tool call's args.
