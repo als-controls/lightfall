@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from lightfall.auth.policy import Permission, PolicyEngine, Role
 from lightfall.auth.service_key import MintedKey, mint_service_key, revoke_service_key
@@ -32,6 +32,7 @@ class AuthState(Enum):
     AUTHENTICATING = auto()  # Auth in progress
     AUTHENTICATED = auto()  # Successfully authenticated
     OFFLINE = auto()  # Network unavailable, restricted mode
+    EXPIRED = auto()  # Session ran out; same user is kept until a new login or logout
     ERROR = auto()  # Authentication error occurred
 
 
@@ -146,6 +147,15 @@ class SessionManager(QObject):
         state_changed: Emitted when auth state changes (new_state, old_state).
         user_changed: Emitted when user changes (new_user).
         offline_mode_changed: Emitted when offline mode changes (is_offline).
+        session_expiring: Emitted once per session, EXPIRY_WARNING before it expires
+            (expires_at).
+        session_resumed: Emitted instead of user_changed when the signed-in user logs
+            in again (new_user): tokens and service keys are swapped, nothing is reset.
+
+    An expired session is not a logout. The state becomes ``EXPIRED``, the user stays
+    ``current_user`` and nothing is torn down; permission checks are answered as for a
+    guest until the same user logs in again (a resume) or someone else does (a full
+    reset through ``UNAUTHENTICATED``).
 
     Example:
         >>> manager = SessionManager()
@@ -158,6 +168,11 @@ class SessionManager(QObject):
     state_changed = Signal(AuthState, AuthState)  # new, old
     user_changed = Signal(User)
     offline_mode_changed = Signal(bool)
+    session_expiring = Signal(object)  # expires_at
+    session_resumed = Signal(User)
+    # Asks the GUI thread to run check_session_expiry (a permission check on any
+    # thread can be the first to notice). Always queued: listeners open a dialog.
+    _expiry_check_requested = Signal()
     # Service-key expiry (auth-v2 keys are minted once, at login, with no renewal).
     # Each fires once per minted key: (service, expires_at).
     service_key_expiring = Signal(str, object)
@@ -202,6 +217,14 @@ class SessionManager(QObject):
         self._expiry_timer = QTimer(self)
         self._expiry_timer.setInterval(self.EXPIRY_CHECK_INTERVAL_MS)
         self._expiry_timer.timeout.connect(self.check_service_key_expiry)
+        self._expiry_timer.timeout.connect(self.check_session_expiry)
+        self._expiry_check_requested.connect(
+            self.check_session_expiry, Qt.ConnectionType.QueuedConnection
+        )
+        # The session whose coming expiry has been announced (session_expiring).
+        self._expiring_announced_for: Session | None = None
+        # True while attach_session swaps one user's session for another's.
+        self._replacing_session = False
         self._expiry_timer.start()
 
         # Reconnection timer for offline mode
@@ -244,10 +267,68 @@ class SessionManager(QObject):
 
     @property
     def current_user(self) -> User:
-        """Current user (anonymous if not authenticated)."""
-        if self._session and self._session.is_valid:
+        """The signed-in user (anonymous if there is none).
+
+        An expired session keeps its user, so the UI and run metadata still name
+        them; what they may do is decided by the permission checks, which treat an
+        expired session as a guest.
+        """
+        if self._session is not None:
             return self._session.user
         return ANONYMOUS_USER
+
+    @property
+    def replacing_session(self) -> bool:
+        """Whether a different user's login is replacing the session right now.
+
+        The ``UNAUTHENTICATED`` this passes through is part of a login, so listeners
+        that prompt for one should not.
+        """
+        return self._replacing_session
+
+    @property
+    def is_expired(self) -> bool:
+        """Whether there is a session and it has run out."""
+        return self._session is not None and not self._session.is_valid
+
+    def _permission_user(self) -> User:
+        """The user permission checks are answered for: a guest once expired."""
+        if self._session is None:
+            return ANONYMOUS_USER
+        if self._session.is_valid:
+            return self._session.user
+        if self._state == AuthState.AUTHENTICATED:
+            self._expiry_check_requested.emit()
+        return ANONYMOUS_USER
+
+    def check_session_expiry(self, now: datetime | None = None) -> None:
+        """Warn EXPIRY_WARNING before the session expires; move to EXPIRED when it has.
+
+        Runs on the GUI thread, from the expiry timer and when a permission check
+        finds the session expired. Expiry changes the state only: no keys are
+        revoked and nothing is torn down.
+        """
+        session = self._session
+        if session is None or self._state != AuthState.AUTHENTICATED:
+            return
+        expires_at = session.user.expires_at
+        if expires_at is None:
+            return
+        now = now or datetime.now(UTC)
+        if now > expires_at:
+            logger.warning(
+                "Session for '{}' expired at {}. Running work continues; log in again "
+                "to restore permissions.", session.user.username, expires_at.isoformat(),
+            )
+            self._set_state(AuthState.EXPIRED)
+        elif (expires_at - now <= self.EXPIRY_WARNING
+              and self._expiring_announced_for is not session):
+            self._expiring_announced_for = session
+            logger.warning(
+                "Session for '{}' expires at {}. Log in again before then.",
+                session.user.username, expires_at.isoformat(),
+            )
+            self.session_expiring.emit(expires_at)
 
     @property
     def is_authenticated(self) -> bool:
@@ -652,6 +733,12 @@ class SessionManager(QObject):
         API keys (auth-v2, see _mint_all_service_keys), transition to
         AUTHENTICATED, and emit user_changed.
 
+        When the user who is already signed in (session live or expired) logs in
+        again, this is a resume: the session and keys are replaced and
+        ``session_resumed`` is emitted instead of ``user_changed``, so nothing that
+        belongs to the session is reset. A different user logging in over a session
+        (live or expired) ends that session first, as a logout would.
+
         The mint round runs synchronously — this method is meant to be
         called from a background thread (LoginDialog runs login in a
         QThreadFuture; ``login()`` wraps the call in ``asyncio.to_thread``).
@@ -660,11 +747,38 @@ class SessionManager(QObject):
         Failure of any individual service mint is logged and swallowed.
         Logging in degrades but does not fail per the auth-v2 spec.
         """
-        self._session = session
-        if session.token:
-            self._mint_all_service_keys(session.token)
-        self._set_state(AuthState.AUTHENTICATED)
-        self.user_changed.emit(session.user)
+        previous = self._session
+        resuming = (
+            previous is not None
+            and self._state in (AuthState.AUTHENTICATED, AuthState.EXPIRED)
+            and previous.user.username == session.user.username
+        )
+        switching = (
+            previous is not None
+            and not resuming
+            and self._state in (AuthState.AUTHENTICATED, AuthState.EXPIRED)
+        )
+        self._replacing_session = switching
+        try:
+            if switching:
+                logger.info(
+                    "'{}' logs in over the session of '{}': resetting",
+                    session.user.username, previous.user.username,
+                )
+                self.revoke_unleased_service_keys()
+                self._end_session()
+
+            self._session = session
+            if session.token:
+                self._mint_all_service_keys(session.token)
+            self._set_state(AuthState.AUTHENTICATED)
+        finally:
+            self._replacing_session = False
+        if resuming:
+            logger.info("Session resumed for '{}'", session.user.username)
+            self.session_resumed.emit(session.user)
+        else:
+            self.user_changed.emit(session.user)
 
     async def login(
         self,
@@ -687,7 +801,11 @@ class SessionManager(QObject):
             self._set_state(AuthState.ERROR)
             return False
 
-        self._set_state(AuthState.AUTHENTICATING)
+        # A login over an expired session leaves the state alone until it succeeds:
+        # a failed or cancelled attempt must not look like a logout.
+        was_expired = self._state == AuthState.EXPIRED
+        if not was_expired:
+            self._set_state(AuthState.AUTHENTICATING)
 
         try:
             session = await self._provider.authenticate(
@@ -709,12 +827,14 @@ class SessionManager(QObject):
 
                 return True
             else:
-                self._set_state(AuthState.UNAUTHENTICATED)
+                if not was_expired:
+                    self._set_state(AuthState.UNAUTHENTICATED)
                 return False
 
         except Exception as e:
             logger.error("Authentication failed: {}", e)
-            self._set_state(AuthState.ERROR)
+            if not was_expired:
+                self._set_state(AuthState.ERROR)
             return False
 
     async def logout(self) -> None:
@@ -739,8 +859,19 @@ class SessionManager(QObject):
             finally:
                 self._id_token_for_logout = None
 
+        self._end_session()
+
+    def _end_session(self) -> None:
+        """Drop the session and everything tied to it; announce the logout.
+
+        The shared tail of ``logout()`` and of a different user logging in over an
+        expired session. The caller revokes service keys first.
+        """
+        if self._session is None:
+            return
         old_user = self._session.user
         self._session = None
+        self._expiring_announced_for = None
         with self._keys_lock:
             self._service_keys.clear()
             self._service_key_urls.clear()
@@ -884,7 +1015,7 @@ class SessionManager(QObject):
                 return False
 
         return self._policy_engine.check_permission(
-            self.current_user,
+            self._permission_user(),
             permission,
             context,
         )
@@ -908,11 +1039,15 @@ class SessionManager(QObject):
         if self._offline_mode and not self.check_permission(permission, context):
             raise PermissionError("Operation not permitted in offline mode")
 
-        self._policy_engine.require_permission(
-            self.current_user,
-            permission,
-            context,
-        )
+        user = self._permission_user()
+        if self.is_expired and not self._policy_engine.check_permission(
+            user, permission, context
+        ):
+            raise PermissionError(
+                f"The session for '{self.current_user.username}' has expired: log in "
+                f"again to continue ({permission.name} required)"
+            )
+        self._policy_engine.require_permission(user, permission, context)
 
     def get_user_permissions(self) -> set[Permission]:
         """Get all permissions for the current user."""
@@ -926,7 +1061,7 @@ class SessionManager(QObject):
                 Permission.PANEL_VIEW_BASIC,
                 Permission.LOGBOOK_VIEW,
             }
-        return self._policy_engine.get_user_permissions(self.current_user)
+        return self._policy_engine.get_user_permissions(self._permission_user())
 
     def update_activity(self) -> None:
         """Update session activity timestamp."""
