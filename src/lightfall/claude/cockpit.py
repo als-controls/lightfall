@@ -12,7 +12,7 @@ from dataclasses import dataclass
 _SEP = "  ·  "  # middle dot with padding
 
 
-#: Context use (percent) from which the meter turns amber, then red.
+#: Context use (percent) from which a reading counts as "warn", then "high".
 CONTEXT_WARN_PCT = 70.0
 CONTEXT_HIGH_PCT = 85.0
 
@@ -24,7 +24,7 @@ def tokens_text(tokens: int) -> str:
 
 @dataclass(frozen=True)
 class ContextReading:
-    """One context-window usage reading, ready for the panel's meter."""
+    """One context-window usage reading (drives the high-use warning and Compact)."""
 
     pct: float  # 0..100
     total: int | None = None  # tokens in the window now
@@ -55,23 +55,6 @@ class ContextReading:
         if self.pct >= CONTEXT_HIGH_PCT:
             return "high"
         return "warn" if self.pct >= CONTEXT_WARN_PCT else "ok"
-
-    def label(self) -> str:
-        text = f"Context {self.pct:.0f}%"
-        if self.total is not None and self.limit:
-            text += f" · {tokens_text(self.total)} of {tokens_text(self.limit)}"
-        return text
-
-    def tooltip(self) -> str:
-        lines = ["How much of the conversation the assistant can still hold."]
-        if self.total is not None and self.limit:
-            lines.append(f"{self.total:,} of {self.limit:,} tokens used.")
-        lines.append(
-            "When it fills up, the earlier conversation is summarized automatically."
-            if self.auto_compact else
-            "When it fills up, the assistant cannot continue this conversation."
-        )
-        return "\n".join(lines)
 
     def warning(self) -> str:
         """What to tell the user when use first reaches the high mark."""

@@ -583,6 +583,20 @@ class ClaudeAssistantWidget(QWidget):
         self.tune_button.setMenu(self._tune_menu)
         input_layout.addWidget(self.tune_button)
 
+        # Compact: summarize the conversation to free up context. Hidden until
+        # a context reading arrives from a backend that can compact.
+        self.compact_button = QPushButton(qta.icon("mdi6.arrow-collapse-vertical"), "")
+        self.compact_button.setFixedWidth(32)
+        self.compact_button.setToolTip(
+            "Compact conversation: replace it with a summary to free up context.\n"
+            "The assistant keeps the gist but loses the detail of earlier steps."
+        )
+        self.compact_button.setAccessibleName("Compact conversation")
+        self.compact_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.compact_button.clicked.connect(self._compact)
+        self.compact_button.hide()
+        input_layout.addWidget(self.compact_button)
+
         self.reset_button = QPushButton(qta.icon("mdi6.broom"), "")
         self.reset_button.setFixedWidth(32)
         self.reset_button.setToolTip("Reset conversation")
@@ -592,37 +606,6 @@ class ClaudeAssistantWidget(QWidget):
 
         layout.addLayout(input_layout)
 
-        # Context meter: how full the assistant's context is, and Compact.
-        # Hidden until the backend reports a reading.
-        from PySide6.QtWidgets import QProgressBar
-
-        self._context_row = QWidget()
-        context_layout = QHBoxLayout(self._context_row)
-        context_layout.setContentsMargins(0, 0, 0, 0)
-        context_layout.setSpacing(8)
-        self._context_bar = QProgressBar()
-        self._context_bar.setRange(0, 100)
-        self._context_bar.setTextVisible(False)
-        self._context_bar.setFixedSize(96, 6)
-        self._context_bar.setAccessibleName("Context used")
-        context_layout.addWidget(self._context_bar)
-        self._context_label = QLabel()
-        context_layout.addWidget(self._context_label)
-        context_layout.addStretch(1)
-        self.compact_button = QToolButton()
-        self.compact_button.setText("Compact")
-        self.compact_button.setIcon(qta.icon("mdi6.arrow-collapse-vertical"))
-        self.compact_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.compact_button.setAutoRaise(True)
-        self.compact_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.compact_button.setToolTip(
-            "Replace the conversation so far with a summary to free up context.\n"
-            "The assistant keeps the gist but loses the detail of earlier steps."
-        )
-        self.compact_button.clicked.connect(self._compact)
-        context_layout.addWidget(self.compact_button)
-        self._context_row.hide()
-        layout.addWidget(self._context_row)
         self._context_reading = None  # latest ContextReading
         self._context_warned = False  # the high-use notice was shown for this fill-up
         self._compact_note: QLabel | None = None  # "Compacting..." line awaiting its result
@@ -702,6 +685,7 @@ class ClaudeAssistantWidget(QWidget):
         self.agent.message_received.connect(self._on_message)
         self.agent.thinking_received.connect(self._on_thinking)
         self.agent.tool_called.connect(self._on_tool_called)
+        self.agent.tool_result.connect(self._on_tool_result)
         self.agent.error_occurred.connect(self._on_error)
         self.agent.query_completed.connect(self._on_query_completed)
         self.agent.query_cancelled.connect(self._on_query_cancelled)
@@ -733,7 +717,7 @@ class ClaudeAssistantWidget(QWidget):
         # Context meter; absent on older or fake agents.
         for name, slot in (("context_usage", self._on_context_usage),
                            ("compacted", self._on_compacted),
-                           ("cockpit_reset", self._reset_context_meter)):
+                           ("cockpit_reset", self._reset_context_state)):
             signal = getattr(self.agent, name, None)
             if signal is not None:
                 signal.connect(slot)
@@ -948,11 +932,13 @@ class ClaudeAssistantWidget(QWidget):
         else:
             self._append_system_message("No query to cancel")
 
-    # --- Context meter / compact ---
+    # --- Context reading / compact ---
 
     @Slot(dict)
     def _on_context_usage(self, info: dict) -> None:
-        """Show the latest context-window reading; warn once when it runs high."""
+        """Keep the latest context-window reading; warn once when it runs high.
+
+        The percentage itself is shown by the panel's title-bar cockpit."""
         from lightfall.claude.cockpit import CONTEXT_WARN_PCT, ContextReading, tokens_text
 
         reading = ContextReading.from_usage(info)
@@ -965,23 +951,7 @@ class ClaudeAssistantWidget(QWidget):
                 safe_call(note, "setText", f"{text} Context went from "
                           f"{tokens_text(before)} to {tokens_text(reading.total)} tokens.")
         self._context_reading = reading
-        self._context_bar.setValue(min(100, round(reading.pct)))
-        self._context_label.setText(reading.label())
-        self._context_label.setToolTip(reading.tooltip())
-        self._context_bar.setToolTip(reading.tooltip())
-        colors = self._get_theme_colors()
-        chunk = {"ok": colors["system"], "warn": "#d9912b", "high": colors["error"]}[reading.level]
-        self._context_bar.setStyleSheet(
-            "QProgressBar { border: none; border-radius: 3px; "
-            "background: palette(mid); }"
-            f"QProgressBar::chunk {{ border-radius: 3px; background: {chunk}; }}"
-        )
-        text = colors["system"] if reading.level == "ok" else chunk
-        self._context_label.setStyleSheet(
-            f"QLabel {{ color: {text}; font-size: {scaled_pt(8)}pt; }}"
-        )
         self.compact_button.setVisible(self._can_compact())
-        self._context_row.show()
         if reading.level == "high" and not self._context_warned:
             self._context_warned = True
             if self._can_compact():
@@ -1030,12 +1000,12 @@ class ClaudeAssistantWidget(QWidget):
         self._compacted = (note, text, before)
 
     @Slot()
-    def _reset_context_meter(self) -> None:
+    def _reset_context_state(self) -> None:
         self._context_reading = None
         self._context_warned = False
         self._compact_note = None
         self._compacted = None
-        self._context_row.hide()
+        self.compact_button.hide()
 
     # --- Stop after this step / stop now ---
 
@@ -1927,6 +1897,16 @@ class ClaudeAssistantWidget(QWidget):
         self._register_verbose_widget(
             self._append_system_message(f"Using tool: {display_name}")
         )
+
+    @Slot(str, dict)
+    def _on_tool_result(self, tool_use_id: str, payload: dict) -> None:
+        """Show any images a tool returned (screenshots), even with verbose off.
+
+        The rest of a tool result is for the assistant, not the chat."""
+        from lightfall.claude.widgets.tool_image import ToolImage, tool_result_images
+
+        for pixmap in tool_result_images(payload.get("content")):
+            self._add_widget(ToolImage(pixmap))
 
     @Slot(str, str, str)
     def _on_task_started(

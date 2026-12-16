@@ -1,4 +1,4 @@
-"""The context meter under the input, its warning, and the Compact button."""
+"""Context readings, the high-use warning, and the Compact button."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -39,13 +39,13 @@ def _can_compact(w, monkeypatch, done=True):  # noqa: F811
 def test_reading_from_token_counts():
     r = ContextReading.from_usage(_usage(124_000))
     assert round(r.pct) == 62 and r.level == "ok"
-    assert r.label() == "Context 62% · 124k of 200k"
+    assert (r.total, r.limit) == (124_000, 200_000)
 
 
 def test_reading_levels_and_big_windows():
     assert ContextReading.from_usage(_usage(150_000)).level == "warn"
     assert ContextReading.from_usage(_usage(180_000)).level == "high"
-    assert ContextReading.from_usage(_usage(44_000, 1_000_000)).label() == "Context 4% · 44k of 1M"
+    assert round(ContextReading.from_usage(_usage(44_000, 1_000_000)).pct) == 4
 
 
 def test_reading_falls_back_to_percentage_and_rejects_junk():
@@ -62,12 +62,21 @@ def test_warning_says_what_happens_when_full():
 
 # --- the widget --------------------------------------------------------------------------
 
-def test_meter_is_hidden_until_a_reading_arrives(w):  # noqa: F811
-    assert w._context_row.isHidden()
+def test_no_context_bar_in_the_widget(w):  # noqa: F811
+    """The title-bar cockpit shows context use; the widget has no bar of its own."""
+    from PySide6.QtWidgets import QProgressBar
     w._on_context_usage(_usage(124_000))
-    assert not w._context_row.isHidden()
-    assert w._context_bar.value() == 62
-    assert w._context_label.text() == "Context 62% · 124k of 200k"
+    assert not w.findChildren(QProgressBar)
+
+
+def test_compact_button_is_an_icon_beside_reset(w, monkeypatch):  # noqa: F811
+    _can_compact(w, monkeypatch)
+    w._on_context_usage(_usage(10_000))
+    b = w.compact_button
+    assert b.text() == "" and not b.icon().isNull() and b.toolTip()
+    assert b.width() == w.reset_button.width() and type(b) is type(w.reset_button)
+    lay = w._input_layout
+    assert lay.indexOf(b) + 1 == lay.indexOf(w.reset_button)
 
 
 def test_compact_button_only_where_the_backend_can_compact(w, monkeypatch):  # noqa: F811
@@ -132,7 +141,7 @@ def test_automatic_compaction_is_announced(w):  # noqa: F811
     assert "Context went from 960k to 80k tokens." in _labels(w)
 
 
-def test_signals_are_wired_and_reset_hides_the_meter(qtbot, monkeypatch):
+def test_signals_are_wired_and_reset_hides_compact(qtbot, monkeypatch):
     class Agent(base.FakeAgent):
         context_usage = Signal(dict)
         compacted = Signal(dict)
@@ -145,9 +154,10 @@ def test_signals_are_wired_and_reset_hides_the_meter(qtbot, monkeypatch):
     spec = SimpleNamespace(name="lightfall", description="d", on_message="queue")
     widget = base.widget_mod.ClaudeAssistantWidget(target_window=target, spec=spec)
     qtbot.addWidget(widget)
+    monkeypatch.setattr(widget, "_can_compact", lambda: True)
     widget.agent.context_usage.emit(_usage(124_000))
-    assert not widget._context_row.isHidden()
+    assert not widget.compact_button.isHidden()
     widget.agent.compacted.emit({"trigger": "auto"})
     assert "summarized automatically" in _labels(widget)
     widget.agent.cockpit_reset.emit()
-    assert widget._context_row.isHidden()
+    assert widget.compact_button.isHidden()
