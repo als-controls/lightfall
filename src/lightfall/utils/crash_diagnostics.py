@@ -10,6 +10,8 @@ context as possible at fault time:
   (Sentry's hooks remain in the chain — install order matters).
 - A user signal handler dumps every thread's stack on demand
   (``SIGUSR1`` on POSIX, ``SIGBREAK`` on Windows / Ctrl-Break in a console).
+- ``SIGUSR2`` raises ``AgentInterrupt`` in the main thread to break a
+  blocking call (see :mod:`lightfall.utils.main_thread_interrupt`).
 - Qt's internal warnings are bridged to loguru via
   ``qInstallMessageHandler`` so thread-affinity violations and queued
   connection failures show up in the logs (and the Sentry pipeline) instead
@@ -121,6 +123,12 @@ def install(
 
     # 2. On-demand all-thread dump.
     _register_on_demand_dump(_fault_log_file)
+
+    # 2b. SIGUSR2 breaks a blocking call on the main thread (agent console
+    #     code that never returns); see lightfall.utils.main_thread_interrupt.
+    from lightfall.utils import main_thread_interrupt
+
+    main_thread_interrupt.install()
 
     # 3. Unhandled exceptions in the main thread.
     _orig_excepthook = sys.excepthook

@@ -5,6 +5,7 @@ Provides tools for executing Python code in the embedded IPython console:
 - Push variables to the kernel namespace
 - Clear console output
 - Reset the kernel
+- Interrupt agent code that is blocking the main thread
 """
 
 from __future__ import annotations
@@ -16,6 +17,39 @@ from typing import Any
 from lightfall.plugins.agents._mcp_helpers import mcp_error, mcp_result
 from lightfall.plugins.tool_plugin import ToolPlugin
 from lightfall.utils.logging import logger
+from lightfall.utils.main_thread_interrupt import AgentInterrupt
+
+# Console code runs on the Qt main thread; the window is frozen while it runs.
+_DEFAULT_TIMEOUT_S = 30.0
+_MAX_TIMEOUT_S = 300.0
+
+
+def _clamp_timeout(value: Any) -> float:
+    """Timeout from tool args, clamped to (0, _MAX_TIMEOUT_S]."""
+    try:
+        timeout = float(value)
+    except (TypeError, ValueError):
+        return _DEFAULT_TIMEOUT_S
+    if timeout <= 0:
+        return _DEFAULT_TIMEOUT_S
+    return min(timeout, _MAX_TIMEOUT_S)
+
+
+def _interrupt_details(exc: BaseException) -> dict[str, Any]:
+    """Where interrupted code was stuck, plus a clean-up reminder."""
+    import traceback
+
+    frames = traceback.extract_tb(exc.__traceback__)
+    # Drop the IPython machinery frames above the user's cell.
+    user = [f for f in frames if "IPython" not in f.filename] or frames
+    return {
+        "interrupted_at": "".join(traceback.format_list(user[-12:])),
+        "note": (
+            "The code was interrupted mid-call. Anything it was doing may be "
+            "half-done (e.g. a device partly staged, a signal mid-move); check "
+            "state and clean up before continuing."
+        ),
+    }
 
 
 class IPythonToolsAgent(ToolPlugin):
@@ -117,7 +151,19 @@ class IPythonToolsAgent(ToolPlugin):
                 "Execute Python code in the IPython console. "
                 "The console has access to `main_window` and `app` objects. "
                 "Returns the output (stdout/stderr) and any result value. "
-                "Use this for interactive scripting, debugging, or exploring the application."
+                "Use this for interactive scripting, debugging, or exploring the application.\n\n"
+                "The code runs on the Qt main thread: while it runs, the whole Lightfall "
+                "window is frozen. Never call anything that can block without a time "
+                "limit. Bound every wait (`status.wait(timeout=5)`, not `status.wait()`), "
+                "and be aware that ophyd `stage()`/`unstage()`, `trigger()`, "
+                "`set(...).wait()` and readback-polling loops wait with NO timeout. Run "
+                "those on a background thread (`threading.Thread(target=dev.stage, "
+                "daemon=True).start()`, then poll it) or through the RunEngine as a plan. "
+                "No long `time.sleep`, and no nested Qt event loops (`dialog.exec()`).\n\n"
+                "Code still running at `timeout` is interrupted with AgentInterrupt "
+                "(like Ctrl-C). The result then has error_type 'AgentInterrupt' and the "
+                "stack where it was stuck; whatever it was doing may be half-done (e.g. a "
+                "device left partly staged), so check and clean up before going on."
             ),
             input_schema={
                 "type": "object",
@@ -138,6 +184,16 @@ class IPythonToolsAgent(ToolPlugin):
                         ),
                         "default": True,
                     },
+                    "timeout": {
+                        "type": "number",
+                        "description": (
+                            "Seconds before still-running code is interrupted "
+                            f"(default {_DEFAULT_TIMEOUT_S:.0f}, max {_MAX_TIMEOUT_S:.0f}). "
+                            "The window is frozen for this long if the code blocks, "
+                            "so raise it only for code that is known to be slow."
+                        ),
+                        "default": _DEFAULT_TIMEOUT_S,
+                    },
                 },
                 "required": ["code"],
             },
@@ -153,6 +209,7 @@ class IPythonToolsAgent(ToolPlugin):
 
             code = args["code"]
             capture_output = args.get("capture_output", True)
+            timeout = _clamp_timeout(args.get("timeout"))
 
             def _execute():
                 # Ensure panel is open
@@ -208,6 +265,8 @@ class IPythonToolsAgent(ToolPlugin):
                     if not result.success and result.error_in_exec is not None:
                         response["error"] = str(result.error_in_exec)
                         response["error_type"] = type(result.error_in_exec).__name__
+                        if isinstance(result.error_in_exec, AgentInterrupt):
+                            response.update(_interrupt_details(result.error_in_exec))
 
                     return mcp_result(response)
 
@@ -219,7 +278,12 @@ class IPythonToolsAgent(ToolPlugin):
                         "error_type": type(e).__name__,
                     })
 
-            return run_on_main_thread(_execute)
+            return run_on_main_thread(
+                _execute,
+                timeout=timeout,
+                interrupt_on_timeout=True,
+                label="lightfall_ipython_execute",
+            )
 
         @tool(
             name="lightfall_ipython_push_variable",
@@ -303,7 +367,12 @@ class IPythonToolsAgent(ToolPlugin):
                         "error_type": type(e).__name__,
                     })
 
-            return run_on_main_thread(_push)
+            return run_on_main_thread(
+                _push,
+                timeout=_DEFAULT_TIMEOUT_S,
+                interrupt_on_timeout=True,
+                label="lightfall_ipython_push_variable",
+            )
 
         @tool(
             name="lightfall_ipython_get_namespace",
@@ -440,10 +509,74 @@ class IPythonToolsAgent(ToolPlugin):
 
             return run_on_main_thread(_reset)
 
+        @tool(
+            name="lightfall_interrupt_main_thread",
+            description=(
+                "Break code that is blocking Lightfall's Qt main thread (frozen "
+                "window, or tools failing with 'Timeout waiting for main thread "
+                "execution'). Raises AgentInterrupt in the main thread, like Ctrl-C, "
+                "and returns the stack it was stuck in. Always allowed.\n\n"
+                "By default it only interrupts agent console code "
+                "(lightfall_ipython_execute / push_variable). With force=true it "
+                "interrupts whatever Python code holds the main thread (the user's own "
+                "console cell, a panel callback); only use force after reading the "
+                "stack and telling the user what will be interrupted. Cannot break C "
+                "code that holds the GIL."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "force": {
+                        "type": "boolean",
+                        "description": "Interrupt even if it is not agent code.",
+                        "default": False,
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Why; carried in the exception and the log.",
+                    },
+                },
+            },
+        )
+        async def interrupt_main_thread(args: dict) -> dict[str, Any]:
+            """Interrupt code blocking the main thread (runs off the main thread)."""
+            import asyncio
+            import threading
+
+            from lightfall.utils import main_thread_interrupt as mti
+
+            if threading.current_thread() is threading.main_thread():
+                # A tool running on the main thread means the main thread is free.
+                return mcp_result({"interrupted": False, "detail": "Main thread is not blocked."})
+
+            force = bool(args.get("force", False))
+            reason = args.get("reason") or "interrupted via lightfall_interrupt_main_thread"
+            running = mti.armed_label()
+            stack = mti.main_thread_stack()
+            sent = mti.interrupt_main_thread(reason, only_if_armed=not force)
+            if not sent:
+                return mcp_result({
+                    "interrupted": False,
+                    "detail": "No agent console code is running; pass force=true to "
+                              "interrupt whatever holds the main thread.",
+                    "main_thread_stack": stack,
+                })
+            await asyncio.sleep(1.0)
+            after = mti.main_thread_stack()
+            return mcp_result({
+                "interrupted": True,
+                "target": running or "non-agent code (force)",
+                "stack_before": stack,
+                "stack_after_1s": after,
+                "detail": "If stack_after_1s still shows the same blocking call, it is "
+                          "stuck in C code and Lightfall needs a restart.",
+            })
+
         return [
             execute_code,
             push_variable,
             get_namespace,
             clear_console,
             reset_kernel,
+            interrupt_main_thread,
         ]

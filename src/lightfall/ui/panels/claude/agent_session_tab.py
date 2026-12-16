@@ -687,6 +687,11 @@ If Tiled is off, run data cannot be retrieved programmatically.
 - lightfall_ipython_push_variable — Push variables to the console namespace
 - lightfall_ipython_get_namespace — Inspect available variables
 - lightfall_ipython_clear — Clear the console
+- lightfall_interrupt_main_thread — Break code that is freezing the window (always allowed)
+
+Console code runs on the Qt main thread and freezes the window while it runs: never
+call anything that can block without a time limit (ophyd stage/trigger/`.wait()`
+have none); see the lightfall_ipython_execute description.
 
 ## Key Panels
 - Bluesky panel: Controls data acquisition scans
