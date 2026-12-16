@@ -281,7 +281,11 @@ class LFMainWindow(QMainWindow):
     def _setup_central_widget(self) -> None:
         """Setup the central widget area with advanced docking."""
         # Initialize the docking manager (replaces QDockWidget system)
-        self._docking_manager = DockingManager(self)
+        # Parent the manager to this window so it dies with the widgets it drives.
+        # Unparented, the ServiceRegistry reference kept it alive past the window,
+        # still subscribed to the PanelRegistry singleton: the next panel
+        # registration then hit its deleted IconStripSidebar.
+        self._docking_manager = DockingManager(self, parent=self)
         self._docking_manager.initialize()
 
         # Register with service registry so other components can access it
