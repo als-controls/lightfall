@@ -22,6 +22,7 @@ class UserStatusPlugin(StatusBarPlugin):
     - account-clock (warning): Authenticating
     - account-alert (warning): Offline mode
     - account-alert (error): Auth error
+    - account-clock (error): Session expired (the user is still named)
     - account-cancel (muted): Not logged in / Guest
 
     Updates on user changes (login/logout) and auth-state transitions.
@@ -42,6 +43,7 @@ class UserStatusPlugin(StatusBarPlugin):
         AuthState.AUTHENTICATING: "mdi6.account-clock",
         AuthState.OFFLINE: "mdi6.account-alert",
         AuthState.ERROR: "mdi6.account-alert",
+        AuthState.EXPIRED: "mdi6.account-clock",
         AuthState.UNAUTHENTICATED: "mdi6.account-cancel",
     }
     STATE_COLOR: ClassVar[dict[AuthState, str]] = {
@@ -49,12 +51,14 @@ class UserStatusPlugin(StatusBarPlugin):
         AuthState.AUTHENTICATING: "warning",
         AuthState.OFFLINE: "warning",
         AuthState.ERROR: "error",
+        AuthState.EXPIRED: "error",
         AuthState.UNAUTHENTICATED: "text_secondary",
     }
     STATE_TOOLTIP: ClassVar[dict[AuthState, str]] = {
         AuthState.AUTHENTICATING: "Authentication in progress...",
         AuthState.OFFLINE: "Operating in offline mode with limited features",
         AuthState.ERROR: "Authentication error occurred",
+        AuthState.EXPIRED: "Session expired - log in again to restore permissions",
         AuthState.UNAUTHENTICATED: "Not logged in - some features may be restricted",
     }
 
@@ -81,6 +85,8 @@ class UserStatusPlugin(StatusBarPlugin):
         # show the user's display name (e.g. "Guest" when not logged in).
         if state == AuthState.AUTHENTICATING:
             text = "Authenticating..."
+        elif state == AuthState.EXPIRED:
+            text = f"{user.display_name} (session expired)"
         else:
             text = user.display_name
 
@@ -95,6 +101,7 @@ class UserStatusPlugin(StatusBarPlugin):
         if self._session_manager is None:
             self._session_manager = SessionManager.get_instance()
         self._session_manager.user_changed.connect(self._on_user_changed)
+        self._session_manager.session_resumed.connect(self._on_user_changed)
         self._session_manager.state_changed.connect(self._on_state_changed)
 
     def disconnect_signals(self) -> None:
@@ -102,6 +109,7 @@ class UserStatusPlugin(StatusBarPlugin):
         if self._session_manager is not None:
             try:
                 self._session_manager.user_changed.disconnect(self._on_user_changed)
+                self._session_manager.session_resumed.disconnect(self._on_user_changed)
                 self._session_manager.state_changed.disconnect(self._on_state_changed)
             except RuntimeError:
                 pass

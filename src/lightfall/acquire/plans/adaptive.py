@@ -101,6 +101,50 @@ class AdaptiveExperimentPanel(PlanUI):
         self._pause_btn.setText("Resume" if checked else "Pause")
 
 
+class TiledKeyUnavailable(RuntimeError):
+    """No usable Lightfall Tiled session key: Tsuchinoko could not read the run."""
+
+
+def _require_tiled_key(timeout: float) -> Any:
+    """Return the cached Tiled session key, or raise TiledKeyUnavailable.
+
+    Without a key Tsuchinoko falls back to an interactive device-code login it
+    cannot complete, and gets 401s reading the run. Fail before the run opens.
+    Warns when the key expires within ``timeout`` seconds (the idle window for
+    targets): the experiment can outlive it.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from lightfall.auth.session import SessionManager
+
+    sm = SessionManager.get_instance()
+    with sm._keys_lock:
+        cached = sm._service_keys.get("tiled")
+    if cached is None:
+        raise TiledKeyUnavailable(
+            "adaptive_experiment needs a Lightfall Tiled session key, and none is cached "
+            "(sign in to Lightfall, with Tiled enabled, before starting). Tsuchinoko reads "
+            "the run from Tiled with it."
+        )
+    if cached.is_expired:
+        raise TiledKeyUnavailable(
+            f"adaptive_experiment: the Tiled session key (first_eight={cached.first_eight}) "
+            f"expired at {cached.expires_at.isoformat()}. Sign in to Lightfall again, "
+            "then restart the experiment."
+        )
+    if cached.expires_at is not None:
+        remaining = cached.expires_at - datetime.now(UTC)
+        if remaining < timedelta(seconds=timeout):
+            logger.warning(
+                "adaptive_experiment: Tiled session key first_eight={} expires in {:.0f} s "
+                "(at {}), sooner than the {:.0f} s target timeout; Tsuchinoko will lose "
+                "access to the run then. Sign in again for a fresh key.",
+                cached.first_eight, remaining.total_seconds(),
+                cached.expires_at.isoformat(), timeout,
+            )
+    return cached
+
+
 def _get_tiled_credentials() -> tuple[str, str | None, str | None]:
     """Pull Tiled URL, API key, and proxy URL from Lightfall services.
 
@@ -126,7 +170,10 @@ def _get_tiled_credentials() -> tuple[str, str | None, str | None]:
 
     try:
         from lightfall.auth.session import SessionManager
-        tiled_api_key = SessionManager.get_instance().get_api_key("tiled")
+        # get_minted_key (not get_api_key) leases the key: Tsuchinoko holds it for
+        # the run, so an app exit must not revoke it (revoke_unleased_service_keys).
+        minted = SessionManager.get_instance().get_minted_key("tiled")
+        tiled_api_key = minted.secret if minted is not None else None
     except Exception:
         pass
 
@@ -196,6 +243,8 @@ def adaptive_experiment(
     ipc = get_ipc_service()
     if ipc is None:
         raise RuntimeError("NATS not available \u2014 adaptive plan requires IPC")
+
+    _require_tiled_key(timeout)
 
     lightfall_prefix = _get_lightfall_prefix()
     experiment_id = str(uuid.uuid4())

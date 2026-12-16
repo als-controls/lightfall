@@ -272,7 +272,7 @@ def test_rules_and_operator_agent(tmp_path):
         "inheritCustomizations: true\n"
         "inheritMcp: true\n"
         "tools: [view_file, list_dir, grep_search, find_by_name, write_to_file, replace_file_content, "
-        "multi_replace_file_content, edit_file, run_command, read_url_content, search_web, "
+        "multi_replace_file_content, run_command, read_url_content, search_web, "
         "invoke_subagent]\n"
         "---\n"
         "\n"
@@ -391,7 +391,7 @@ def test_remove_session_home_warns_when_unlink_fails(root, monkeypatch):
 # ---- subagents -------------------------------------------------------------
 
 _SUB_TOOLS = ("tools: [view_file, list_dir, grep_search, find_by_name, write_to_file, "
-              "replace_file_content, multi_replace_file_content, edit_file, run_command, "
+              "replace_file_content, multi_replace_file_content, run_command, "
               "read_url_content, search_web]\n")
 
 

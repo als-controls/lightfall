@@ -41,10 +41,10 @@ def test_names_servers_with_plugin_prefix_and_lists_tools(tmp_path):
     assert len(line) < 200
 
 
-def test_points_at_schema_files_for_view_file(tmp_path):
+def test_points_at_schema_files(tmp_path):
     root = tmp_path / "mcp"
     text = render_tool_directory(SERVERS, [], root)
-    assert "view_file" in text
+    assert "read that file" in text and "view_file" not in text
     assert str(root / "lightfall_bus" / "list_agents.json") in text or str(root) in text
 
 

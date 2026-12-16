@@ -17,6 +17,7 @@ from PySide6.QtCore import QObject, Signal
 
 from lightfall.acquire.engine.state import EngineState
 from lightfall.utils.logging import logger
+from lightfall.utils.provenance import current_submitter
 
 if TYPE_CHECKING:
     from lightfall.ui.toast import ToastManager
@@ -33,6 +34,8 @@ class PrioritizedProcedure:
         id: Unique identifier for this procedure (auto-generated UUID).
         submitted_at: Timestamp when the procedure was submitted.
         name: Human-readable name for the procedure (auto-detected or provided).
+        submitted_by: ``"assistant"`` when an assistant tool submitted it, else
+            ``"operator"`` (see ``lightfall.utils.provenance``).
     """
 
     priority: int
@@ -41,6 +44,7 @@ class PrioritizedProcedure:
     id: str = field(compare=False, default_factory=lambda: str(uuid.uuid4()))
     submitted_at: datetime = field(compare=False, default_factory=datetime.now)
     name: str = field(compare=False, default="")
+    submitted_by: str = field(compare=False, default_factory=current_submitter)
 
 
 class BaseEngine(QObject):

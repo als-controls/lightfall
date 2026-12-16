@@ -321,3 +321,144 @@ def test_subagent_calls_carry_ids_and_report_back():
     # Only the Agent call's result is a subagent report; the subagent's own tool result is not.
     assert [e for e in events if isinstance(e, SubagentResultEvent)] == [
         SubagentResultEvent("a1", "x is 0.0", False)]
+
+
+def test_tool_results_in_user_messages_are_emitted():
+    """Results reach the model inside user messages; consumers (telemetry, story
+    traces, approved-work failure detection) need them as ToolResultEvents."""
+    from lightfall.agents.backend import ToolResultEvent
+
+    msgs = [
+        _init(),
+        UserMessage(content="A"),
+        AssistantMessage(content=[ToolUseBlock(id="t1", name="Bash", input={})], model="m"),
+        UserMessage(content=[ToolResultBlock(tool_use_id="t1", content="ok")]),
+        AssistantMessage(content=[ToolUseBlock(id="t2", name="Bash", input={})], model="m"),
+        UserMessage(content=[ToolResultBlock(
+            tool_use_id="t2", content=[{"type": "text", "text": "no"}], is_error=True)]),
+        _result(num_turns=2),
+    ]
+    events = _all_events(ClaudeCodeBackend(_Client(msgs)))
+    results = [e for e in events if isinstance(e, ToolResultEvent)]
+    assert [(e.tool_use_id, e.payload) for e in results] == [
+        ("t1", {"content": "ok", "is_error": False}),
+        ("t2", {"content": [{"type": "text", "text": "no"}], "is_error": True}),
+    ]
+    assert _names(events).count("PromptAcceptedEvent") == 1
+
+
+# --- compaction and slash commands --------------------------------------------------------
+
+def _compact_boundary(trigger="manual"):
+    return SystemMessage(subtype="compact_boundary", data={
+        "compact_metadata": {"trigger": trigger, "pre_tokens": 41471, "post_tokens": 6476}})
+
+
+def _sent_then_events(prompt, msgs):
+    backend = ClaudeCodeBackend(_Client(msgs))
+
+    async def go():
+        await backend.send(prompt)
+        return [e async for e in backend.events(lambda: False)]
+    return asyncio.run(go())
+
+
+def test_compact_boundary_becomes_a_compacted_event():
+    from lightfall.agents.backend import CompactedEvent
+
+    # The message sequence the CLI sent for /compact on 2026-12-14.
+    events = _sent_then_events("/compact", [
+        _init(),
+        _compact_boundary(),
+        UserMessage(content="This session is being continued from a previous conversation "
+                            "that ran out of context. The summary below covers..."),
+        UserMessage(content="<local-command-stdout>Compacted </local-command-stdout>"),
+        _result(num_turns=0),
+    ])
+    assert CompactedEvent("manual", 41471, 6476) in events
+    # /compact is never echoed and the CLI's own messages are not echoes: the
+    # result stands in, once, so the worker's pending count returns to zero.
+    assert _names(events).count("PromptAcceptedEvent") == 1
+    assert _names(events).index("PromptAcceptedEvent") < _names(events).index("TurnResultEvent")
+
+
+def test_slash_command_with_no_echo_is_accepted_at_the_result():
+    # "/compact" with nothing to summarize: a reply and a result, no user message.
+    events = _sent_then_events("/compact", [
+        _init(),
+        AssistantMessage(content=[TextBlock(text="Error: No messages to compact")], model="m"),
+        _result(num_turns=0),
+    ])
+    assert _names(events).count("PromptAcceptedEvent") == 1
+
+
+def test_echoed_slash_prompt_is_counted_once():
+    events = _sent_then_events("/not-a-command please", [
+        _init(), UserMessage(content="/not-a-command please"), _result()])
+    assert _names(events).count("PromptAcceptedEvent") == 1
+
+
+def test_automatic_compaction_mid_turn_is_not_a_prompt_echo():
+    from lightfall.agents.backend import CompactedEvent
+
+    events = _all_events(ClaudeCodeBackend(_Client([
+        _init(), UserMessage(content="scan it"), _compact_boundary("auto"),
+        UserMessage(content="This session is being continued from a previous conversation..."),
+        AssistantMessage(content=[TextBlock(text="done")], model="m"), _result(),
+    ])))
+    assert any(isinstance(e, CompactedEvent) and e.trigger == "auto" for e in events)
+    assert _names(events).count("PromptAcceptedEvent") == 1
+
+
+# --- prompts with images ------------------------------------------------------------------
+
+def test_prompt_with_an_image_is_sent_as_blocks_and_its_echo_is_recognised(tmp_path, monkeypatch):
+    from lightfall.agents import attachments as att
+
+    monkeypatch.setattr(att, "attachments_dir", lambda: tmp_path)
+    picture = tmp_path / "shot.png"
+    picture.write_bytes(b"\x89PNG")
+    prompt = att.compose("what is this?", [att.Attachment("image", "Window", path=str(picture))])
+    sent = []
+
+    class _C(_Client):
+        async def query(self, prompt):
+            sent.append([m async for m in prompt] if not isinstance(prompt, str) else prompt)
+
+    text = att.split_images(prompt)[0]
+    backend = ClaudeCodeBackend(_C([
+        _init(),
+        # The CLI's echo of a block prompt: a list holding only the text.
+        UserMessage(content=[TextBlock(text=text)]),
+        AssistantMessage(content=[TextBlock(text="A window.")], model="m"),
+        _result(),
+    ]))
+
+    async def go():
+        await backend.send(prompt)
+        return [e async for e in backend.events(lambda: False)]
+
+    events = asyncio.run(go())
+    (message,) = sent[0]
+    kinds = [b["type"] for b in message["message"]["content"]]
+    assert kinds == ["text", "image"]
+    assert message["message"]["content"][0]["text"] == text
+    assert _names(events).count("PromptAcceptedEvent") == 1
+
+
+def test_text_only_prompt_is_still_sent_as_a_string():
+    sent = []
+
+    class _C(_Client):
+        async def query(self, prompt):
+            sent.append(prompt)
+
+    asyncio.run(ClaudeCodeBackend(_C([])).send('<attached label="f">\nabc\n</attached>'))
+    assert sent == ['<attached label="f">\nabc\n</attached>']
+
+
+def test_block_list_user_messages_are_not_echoes_unless_sent():
+    msgs = [_init(), UserMessage(content=[TextBlock(text="[Request interrupted by user]")]),
+            _result()]
+    events = _all_events(ClaudeCodeBackend(_Client(msgs)))
+    assert _names(events).count("PromptAcceptedEvent") == 0

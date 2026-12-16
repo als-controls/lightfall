@@ -256,3 +256,18 @@ def test_subagent_step_done_closes_the_invoke_card():
     assert res.tool_use_id == f"{SUB_CID}:2"
     assert res.payload == {"content": "Started subagent: echoer", "is_error": False}
     assert _feed(t, SUB_DONE) == []  # a repeated DONE does not re-close it
+
+
+def test_agy_15_subagent_step_without_a_tool_step_announces_the_call():
+    """agy 1.5.31 sends only step_type "subagent" (ACTIVE, then DONE) for a delegation."""
+    active = SUB_DONE.replace('"state":"DONE"', '"state":"ACTIVE"')
+    t = AgyEventTranslator({})
+    t.begin_turn()
+    events = _feed(t, active, SUB_DONE)
+    [call] = [e for e in events if isinstance(e, ToolCallEvent)]
+    [res] = [e for e in events if isinstance(e, ToolResultEvent)]
+    assert call.name == "invoke_subagent"
+    assert call.input["Subagents"][0]["TypeName"] == "echoer"
+    assert res.payload == {"content": "Started subagent: echoer", "is_error": False}
+    assert t.subagent_report_pending is True
+    assert _feed(t, SUB_DONE) == []

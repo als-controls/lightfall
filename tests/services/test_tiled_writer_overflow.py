@@ -16,7 +16,14 @@ import math
 
 import msgpack
 import numpy
-import orjson
+
+# The JSON encoder the Tiled server uses: tiled>=0.2.24 replaced orjson (which
+# has unpatched critical vulnerabilities) with meteorjson, a drop-in fork, and
+# no longer installs orjson. Older tiled still uses orjson.
+try:
+    import meteorjson as tiled_json
+except ImportError:
+    import orjson as tiled_json
 
 JSON_SAFE_MAX = 2**53 - 1
 
@@ -98,7 +105,7 @@ def test_descriptor_with_inf_limits_is_wire_safe():
     assert _max_int_magnitude(out) <= JSON_SAFE_MAX
     # ...and both wire encoders the server uses accept it.
     msgpack.packb(out)
-    orjson.dumps(out)
+    tiled_json.dumps(out)
 
 
 def test_patch_is_installed_on_upstream_writer_module():

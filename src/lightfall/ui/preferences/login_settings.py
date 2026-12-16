@@ -56,10 +56,8 @@ class LoginSettingsProvider:
 class LoginSettingsPlugin(SettingsPlugin):
     """Settings plugin for login and session configuration.
 
-    Provides the session duration selection for local authentication.
-
-    Note: Keycloak sessions use server-controlled expiry from JWT tokens,
-    so the session duration setting only affects local authentication.
+    Provides the session duration: how long a session lasts without keyboard or
+    mouse input in Lightfall, for every sign-in method.
     """
 
     @property
@@ -103,8 +101,9 @@ class LoginSettingsPlugin(SettingsPlugin):
                     Choice(SESSION_DURATION_OPTIONS.items()),
                     label="Session duration",
                     description=(
-                        "This setting applies to local accounts only. "
-                        "Keycloak sessions are controlled by the server."
+                        "How long a session lasts without keyboard or mouse input "
+                        "in Lightfall. Running work continues after it ends; log in "
+                        "again to carry on."
                     ),
                 ),
             ]),

@@ -369,6 +369,9 @@ async def _wait_for_idle_payload(
                                  null so the caller cannot accidentally fit
                                  data from a stale prior run.
     - ``"timeout"``             — wait abandoned without reaching IDLE.
+    - ``"paused"``              — the plan is paused (operator or pause request);
+                                 it will not reach IDLE until resumed or
+                                 aborted, so the wait returns at once.
 
     How we decide whether a run is attributable to this wait:
 
@@ -424,9 +427,12 @@ async def _wait_for_idle_payload(
     start = loop.time()
     last_state = first_state
     reached_idle = bool(first_idle)
+    # A paused plan stays paused until someone resumes or aborts it, so waiting
+    # on would only run out the timeout: report it and let the agent say so.
+    paused = (not reached_idle) and first_state == "PAUSED"
 
     try:
-        while not reached_idle:
+        while not reached_idle and not paused:
             elapsed = loop.time() - start
             if elapsed >= timeout:
                 break
@@ -440,13 +446,16 @@ async def _wait_for_idle_payload(
             if is_idle:
                 reached_idle = True
                 break
+            if state_name == "PAUSED":
+                paused = True
+                break
     finally:
         if token is not None:
             run_on_main_thread(lambda: _detach_doc_listener(token))
 
     elapsed = loop.time() - start
     last_run: dict[str, Any] | None = None
-    status = "idle" if reached_idle else "timeout"
+    status = "idle" if reached_idle else ("paused" if paused else "timeout")
 
     # The engine is IDLE, but Lightfall's Tiled writer uploads documents on a
     # background queue and may still be behind. Wait (off the GUI thread, via
@@ -496,7 +505,12 @@ async def _wait_for_idle_payload(
         "elapsed_seconds": elapsed,
         "last_run": last_run,
         "status": status,
-        "reason": "" if reached_idle else "timeout",
+        "reason": "" if reached_idle else (
+            "The plan is paused (by the operator or a pause request) and has not "
+            "finished. Do not resume or abort it unless the operator asks; report "
+            "where things stand."
+            if paused else "timeout"
+        ),
         "tiled_synced": bool(tiled_synced),
     }
 
@@ -1046,6 +1060,10 @@ class EngineToolsAgent(ToolPlugin):
                 "                           intentionally suppressed). Inspect engine\n"
                 "                           logs; do NOT fit any data.\n"
                 "  - 'timeout'            : abandoned without reaching IDLE.\n"
+                "  - 'paused'             : the plan is paused (by the operator or a\n"
+                "                           pause request) and has not finished. Do not\n"
+                "                           resume or abort it unless the operator asks;\n"
+                "                           report where things stand.\n"
                 "\n"
                 "`tiled_synced` (bool): after IDLE, the tool also waits (up to\n"
                 "`tiled_sync_timeout_seconds`, default 30) for Lightfall's Tiled writer\n"

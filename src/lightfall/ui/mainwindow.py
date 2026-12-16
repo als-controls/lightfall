@@ -298,6 +298,10 @@ class LFMainWindow(QMainWindow):
         # Session signals (for panels menu updates)
         self._session_manager.state_changed.connect(self._on_auth_state_changed)
         self._session_manager.user_changed.connect(self._on_user_changed)
+        self._session_manager.session_resumed.connect(self._on_session_resumed)
+        self._session_manager.session_expiring.connect(self._on_session_expiring)
+        self._session_manager.service_key_expiring.connect(self._on_service_key_expiring)
+        self._session_manager.service_key_expired.connect(self._on_service_key_expired)
 
         # Theme signals
         self._theme_manager.theme_changed.connect(self._on_theme_changed)
@@ -723,6 +727,40 @@ class LFMainWindow(QMainWindow):
             # until the fetch lands). Same user again at user_changed: a refresh only.
             self._update_scoped_preferences(self._session_manager.current_user)
             self._force_window_to_front()
+        if AuthState.EXPIRED in (new_state, old_state):
+            # No user_changed on expiry or resume: the user is the same.
+            self._update_user_menu(self._session_manager.current_user)
+
+    @Slot(object)
+    def _on_session_resumed(self, user: Any) -> None:
+        """The signed-in user logged in again: refresh, don't reset."""
+        self._update_panels_menu()
+        self._update_user_menu(user)
+        self._show_login_notification(user)
+        self._update_scoped_preferences(user)
+
+    @Slot(object)
+    def _on_session_expiring(self, expires_at: Any) -> None:
+        from lightfall.ui.toast import ToastManager
+
+        deadline = self._session_manager.relogin_deadline
+        if deadline is not None and expires_at >= deadline:
+            ToastManager.get_instance().warning(
+                "Log in again soon",
+                f"Your session ends at {self._format_expiry(expires_at)} "
+                f"({self._format_time_remaining(expires_at)}) so that access to Tiled, "
+                "the logbook and CSM can be renewed before it runs out. Log in again "
+                "(User > Login) any time before then.",
+                duration=30000,
+            )
+            return
+        ToastManager.get_instance().warning(
+            "Session ending: no activity",
+            f"Your session ends at {self._format_expiry(expires_at)} "
+            f"({self._format_time_remaining(expires_at)}) unless you click or type "
+            "in Lightfall. Running work is not affected either way.",
+            duration=30000,
+        )
 
     @Slot(object)
     def _on_user_changed(self, user: Any) -> None:
@@ -793,6 +831,26 @@ class LFMainWindow(QMainWindow):
             return None
         return sync
 
+    @Slot(str, object)
+    def _on_service_key_expiring(self, service: str, expires_at: Any) -> None:
+        from lightfall.ui.toast import ToastManager
+
+        ToastManager.get_instance().warning(
+            "Session key expiring",
+            f"Your {_service_label(service)} access expires at "
+            f"{self._format_expiry(expires_at)}. Sign in again before then to keep it.",
+        )
+
+    @Slot(str, object)
+    def _on_service_key_expired(self, service: str, expires_at: Any) -> None:
+        from lightfall.ui.toast import ToastManager
+
+        ToastManager.get_instance().error(
+            "Session key expired",
+            f"Your {_service_label(service)} session key expired at "
+            f"{self._format_expiry(expires_at)}. Sign in to Lightfall again.",
+        )
+
     def _show_login_notification(self, user: Any) -> None:
         """Show toast with session expiry info.
 
@@ -824,7 +882,8 @@ class LFMainWindow(QMainWindow):
         toast_manager = ToastManager.get_instance()
         toast_manager.info(
             "Logged In",
-            f"Session expires at {expires_text} ({duration_text})",
+            f"Session ends after {duration_text.removeprefix('in ')} without keyboard "
+            f"or mouse input (now {expires_text})",
             duration=8000,
         )
 
@@ -1011,11 +1070,15 @@ class LFMainWindow(QMainWindow):
         from lightfall.auth.session import ANONYMOUS_USER
 
         is_authenticated = user.username != ANONYMOUS_USER.username
+        expired = is_authenticated and self._session_manager.state == AuthState.EXPIRED
 
-        self._login_action.setEnabled(not is_authenticated)
+        # Login stays available while a session is live so it can be renewed early.
+        self._login_action.setEnabled(True)
         self._logout_action.setEnabled(is_authenticated)
 
-        if is_authenticated:
+        if expired:
+            self._user_info_action.setText(f"Session expired: {user.display_name}")
+        elif is_authenticated:
             self._user_info_action.setText(f"Logged in as: {user.display_name}")
         else:
             self._user_info_action.setText("Guest")
@@ -1229,3 +1292,10 @@ class LFMainWindow(QMainWindow):
             data["statusbar"] = self._statusbar_manager.get_introspection_data()
 
         return data
+
+
+def _service_label(service: str) -> str:
+    """Human name for a session-key service id ("csm:https://host" -> "CSM (host)")."""
+    if service.startswith("csm:"):
+        return f"CSM ({service.partition('://')[2] or service[4:]})"
+    return {"tiled": "Tiled", "logbook": "Logbook"}.get(service, service)

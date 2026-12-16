@@ -105,3 +105,48 @@ def test_slit_devices_use_double_rect_shapes():
         assert by_name[name].metadata["synoptic"]["primitive_shape"] == "double_rect_h"
     for name in ("DIAG102_vgap", "XS111_vgap"):
         assert by_name[name].metadata["synoptic"]["primitive_shape"] == "double_rect_v"
+
+
+def _cosmic_devices():
+    from lightfall.devices.sim import cosmic_roster
+
+    return {spec["name"]: spec["obj"] for spec in cosmic_roster.build({})}
+
+
+def test_detector_diode_reads_live_after_a_move():
+    """A plain read (no trigger) follows the motors and carries a new timestamp."""
+    import time
+
+    devices = _cosmic_devices()
+    detector, lift = devices["DetectorDiodeCurrent"], devices["sample_lift"]
+    before = detector.read()["DetectorDiodeCurrent"]
+    assert before["value"] > 1000
+    time.sleep(0.01)
+    lift.set(3000.0).wait(timeout=5)  # sample fully in the beam
+    after = detector.read()["DetectorDiodeCurrent"]
+    assert after["value"] < 100
+    assert after["timestamp"] > before["timestamp"]
+    assert detector.get() < 100
+
+
+def test_live_diode_notifies_subscribers_without_recursing():
+    devices = _cosmic_devices()
+    detector = devices["DetectorDiodeCurrent"]
+    seen = []
+    detector.subscribe(lambda value, **_: seen.append((value, detector.get())), run=False)
+    detector.get()
+    assert len(seen) == 1 and seen[0][0] == seen[0][1]
+
+
+def test_sample_lift_has_soft_limits_and_refuses_moves_outside_them():
+    import pytest
+    from ophyd.utils import LimitError
+
+    from lightfall.acquire.plans.preview import _limits
+    from lightfall.devices.sim import cosmic_model
+
+    lift = _cosmic_devices()["sample_lift"]
+    assert _limits(lift) == cosmic_model.SAMPLE_LIFT_LIMITS_UM
+    with pytest.raises(LimitError):
+        lift.set(cosmic_model.SAMPLE_LIFT_LIMITS_UM[1] + 1)
+    assert lift.readback.get() == 0.0

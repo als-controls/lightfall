@@ -12,6 +12,8 @@ from typing import Any
 from loguru import logger
 from PySide6.QtCore import QObject, Signal
 
+from lightfall.services.tiled_subscription import start_subscription
+
 # Largest websocket message the subscription accepts. Tiled pushes every array
 # append with its data inline (``array-data`` with ``payload``), so one
 # 2048x2048 uint16 frame is ~8 MB. Tiled's default (1 MB) makes websockets
@@ -40,7 +42,9 @@ class StreamBridge(QObject):
             sub_new_data.add_callback(self._on_update)
         else:                                   # _FakeSub / alt style
             sub.add_callback(self._on_update)
-        sub.start_in_thread(start=1, max_size=STREAM_MAX_MESSAGE_BYTES)
+        # Raises SubscriptionStartError instead of hanging when the server
+        # rejects the handshake (issue #80); the panel logs it and stays unsubscribed.
+        start_subscription(sub, start=1, max_size=STREAM_MAX_MESSAGE_BYTES)
         self._sub = sub
 
     def _on_update(self, update: Any) -> None:

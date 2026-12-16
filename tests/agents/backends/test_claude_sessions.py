@@ -21,8 +21,19 @@ def test_list_sessions_titles_fall_back(monkeypatch):
     got = sessions.ClaudeSessionStore("D").list_sessions()
     assert got == [
         SessionInfo("aaaaaaaa1111", "Named"),
-        SessionInfo("bbbbbbbb2222", "x" * 60 + "…"),
+        SessionInfo("bbbbbbbb2222", "x" * 60 + "…", preview="x" * 70),
         SessionInfo("cccccccc3333", "cccccccc"),
+    ]
+
+
+def test_list_sessions_carries_time_and_first_prompt(monkeypatch):
+    from lightfall.agents.backends.claude_code import sessions
+
+    info = SimpleNamespace(session_id="s", custom_title="T", first_prompt="first", summary=None,
+                           last_modified=1_800_000_000_000)
+    monkeypatch.setattr(sessions, "_sdk_list_sessions", lambda directory, limit: [info])
+    assert sessions.ClaudeSessionStore("D").list_sessions(limit=None) == [
+        SessionInfo("s", "T", last_modified=1_800_000_000.0, preview="first")
     ]
 
 

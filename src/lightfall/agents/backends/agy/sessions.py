@@ -72,7 +72,7 @@ class AgySessionStore:
             return False
         return any(isinstance(u, str) and _norm(_uri_to_path(u)) == self._workspace for u in uris)
 
-    def list_sessions(self, limit: int = 15) -> list[SessionInfo]:
+    def list_sessions(self, limit: int | None = 15) -> list[SessionInfo]:
         db = self._root / "conversation_summaries.db"
         try:
             if not db.is_file():
@@ -97,8 +97,8 @@ class AgySessionStore:
                 continue  # summary row created before the first reply: not a session yet
             text = title or preview
             text = (text[:60] + "…") if len(text) > 60 else text
-            out.append(SessionInfo(cid, text))
-            if len(out) >= limit:
+            out.append(SessionInfo(cid, text, preview=preview or ""))
+            if limit is not None and len(out) >= limit:
                 break
         return out
 

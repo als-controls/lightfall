@@ -53,7 +53,7 @@ def render_tool_directory(
         "object. Any other server name is refused.",
         "",
         "Each tool's full argument schema is at",
-        f"`{schema_root}\\<ServerName>\\<ToolName>.json`; read it with `view_file` before",
+        f"`{schema_root}\\<ServerName>\\<ToolName>.json`; read that file before",
         "calling a tool whose arguments you are unsure of.",
         "",
     ]

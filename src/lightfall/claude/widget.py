@@ -1,15 +1,18 @@
 """ClaudeAssistantWidget - High-level embeddable chat widget."""
 
 import math
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
 import qtawesome as qta
 import shiboken6
-from PySide6.QtCore import QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QSize, QStringListModel, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QKeyEvent, QPalette
 from PySide6.QtWidgets import (
+    QApplication,
+    QCompleter,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -22,16 +25,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from lightfall.agents.attachments import AttachmentError, compose, display_parts
 from lightfall.agents.backend import TranscriptEntry
 from lightfall.claude.agent import QtClaudeAgent
 from lightfall.claude.bus_endpoint import BusCardEntry, BusCardModel, ClaudeSessionEndpoint
 from lightfall.claude.voice_queue import VoiceQueue, VoiceQueueStrip
+from lightfall.claude.widgets import attachments as attach
 from lightfall.claude.widgets.permission_request import PermissionRequestWidget
 from lightfall.claude.widgets.question_request import QuestionRequestWidget
 from lightfall.claude.widgets.task_card import TaskCard
+from lightfall.claude.widgets.work_proposal import WorkProposalWidget
 from lightfall.ui.preferences.claude_settings import ClaudeSettingsProvider
 from lightfall.ui.theme import scaled_pt
-from lightfall.utils.crash_diagnostics import gui_thread_only
+from lightfall.utils.crash_diagnostics import gui_thread_only, safe_call
 from lightfall.utils.logging import logger
 
 
@@ -93,8 +99,12 @@ class _ChatInput(QPlainTextEdit):
     """
 
     submit_requested = Signal()
+    queue_requested = Signal()  # Ctrl+Enter: hold the message until the turn ends
+    files_dropped = Signal(list)  # local file paths dropped or pasted
+    image_pasted = Signal(object)  # QImage pasted or dropped
 
     _MAX_LINES = 6
+    _MENTION = re.compile(r"@([\w.:-]*)$")
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -109,6 +119,66 @@ class _ChatInput(QPlainTextEdit):
             self._adjust_height
         )
         self._adjust_height()
+        # "@" completes names from a source the owner sets (the device catalog).
+        self._mention_source = None
+        self._completer = QCompleter(self)
+        self._completer.setModel(QStringListModel(self._completer))
+        self._completer.setWidget(self)
+        self._completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self._completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self._completer.activated[str].connect(self._insert_mention)
+
+    def set_mention_source(self, source) -> None:
+        """*source*: a callable returning the names "@" completes."""
+        self._mention_source = source
+
+    def _mention_prefix(self) -> str | None:
+        cursor = self.textCursor()
+        before = cursor.block().text()[: cursor.positionInBlock()]
+        match = self._MENTION.search(before)
+        if match is None or (match.start() > 0 and not before[match.start() - 1].isspace()):
+            return None
+        return match.group(1)
+
+    def _update_mention_popup(self) -> None:
+        prefix = self._mention_prefix()
+        popup = self._completer.popup()
+        if prefix is None or self._mention_source is None:
+            popup.hide()
+            return
+        if not popup.isVisible():  # opening: refresh the names once per mention
+            self._completer.model().setStringList(list(self._mention_source()))
+        self._completer.setCompletionPrefix(prefix)
+        if self._completer.completionCount() == 0:
+            popup.hide()
+            return
+        popup.setCurrentIndex(self._completer.completionModel().index(0, 0))
+        rect = self.cursorRect()
+        rect.setWidth(max(220, popup.sizeHintForColumn(0) + 24))
+        self._completer.complete(rect)
+
+    def _insert_mention(self, name: str) -> None:
+        prefix = self._mention_prefix()
+        if prefix is None:
+            return
+        cursor = self.textCursor()
+        cursor.movePosition(cursor.MoveOperation.Left, cursor.MoveMode.KeepAnchor, len(prefix))
+        cursor.insertText(f"{name} ")
+        self.setTextCursor(cursor)
+
+    def canInsertFromMimeData(self, source) -> bool:
+        return source.hasImage() or source.hasUrls() or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source) -> None:
+        """Paste or drop: files and images become attachments, text stays text."""
+        paths = [u.toLocalFile() for u in source.urls() if u.isLocalFile()] \
+            if source.hasUrls() else []
+        if paths:
+            self.files_dropped.emit(paths)
+        elif source.hasImage():
+            self.image_pasted.emit(source.imageData())
+        else:
+            super().insertFromMimeData(source)
 
     def showEvent(self, event) -> None:
         # Recompute once the stylesheet/frame are applied: contentsMargins (and
@@ -163,14 +233,21 @@ class _ChatInput(QPlainTextEdit):
             self.verticalScrollBar().setValue(0)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._completer.popup().isVisible() and event.key() in (
+                Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab, Qt.Key.Key_Escape):
+            event.ignore()  # the completer takes these while its list is open
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                 # Shift+Enter: insert a newline.
                 super().keyPressEvent(event)
+            elif event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.queue_requested.emit()
             else:
                 self.submit_requested.emit()
             return
         super().keyPressEvent(event)
+        self._update_mention_popup()  # only typing opens the "@" list
 
 
 class ClaudeAssistantWidget(QWidget):
@@ -225,6 +302,8 @@ class ClaudeAssistantWidget(QWidget):
     _auth_generation = 0
     # Built in __init__; None only for widgets assembled without it (tests).
     voice_queue: VoiceQueue | None = None
+    #: "Stop after this step" was pressed and the turn has not ended yet.
+    _soft_stop_requested = False
     _turn_errored = False
 
     @property
@@ -302,6 +381,10 @@ class ClaudeAssistantWidget(QWidget):
         self._pending_permission_widgets: dict[str, PermissionRequestWidget] = {}
         # request_id -> QuestionRequestWidget
         self._pending_question_widgets: dict[str, QuestionRequestWidget] = {}
+        # Work proposal cards waiting for an answer (or, once approved, for their
+        # grant), and the card of the approval in force (docked until it ends).
+        self._work_cards: dict[str, WorkProposalWidget] = {}
+        self._active_work_card: WorkProposalWidget | None = None
         # block_id -> _StreamingBubble for in-progress streamed text/thinking.
         self._streaming_bubbles: dict[str, _StreamingBubble] = {}
         # task_id -> TaskCard
@@ -432,23 +515,63 @@ class ClaudeAssistantWidget(QWidget):
         self._voice_queue_strip.send_queued_requested.connect(self._on_send_queued)
         layout.addWidget(self._voice_queue_strip)
 
+        # What goes with the next message (screenshots, files, devices).
+        self._attachments = attach.AttachmentChips()
+        layout.addWidget(self._attachments)
+
         # Input area
         input_layout = QHBoxLayout()
         self._input_layout = input_layout
         input_layout.setAlignment(Qt.AlignmentFlag.AlignBottom)
 
+        from PySide6.QtWidgets import QMenu, QToolButton
+
+        self.add_button = QToolButton()
+        self.add_button.setIcon(qta.icon("mdi6.plus"))
+        self.add_button.setFixedWidth(32)
+        self.add_button.setToolTip(
+            "Add a screenshot, a file or a device to your message.\n"
+            "You can also drop or paste files and images, and type @ for a device."
+        )
+        self.add_button.setAccessibleName("Add to message")
+        self.add_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._add_menu = QMenu(self.add_button)
+        self._add_menu.aboutToShow.connect(self._build_add_menu)
+        self.add_button.setMenu(self._add_menu)
+        input_layout.addWidget(self.add_button)
+
         self.input_field = _ChatInput()
+        self.input_field.files_dropped.connect(self._attach_paths)
+        self.input_field.image_pasted.connect(self._attach_pasted_image)
+        self.input_field.set_mention_source(lambda: [d.name for d in attach.catalog_devices()])
         self.input_field.setPlaceholderText(
             f"Hi {self.speaker_name}, Tell me about Lightfall...  (Shift+Enter for a new line)"
         )
         self.input_field.submit_requested.connect(self._send_query)
+        self.input_field.queue_requested.connect(self._queue_query)
         input_layout.addWidget(self.input_field)
 
         self.send_button = QPushButton(qta.icon("mdi6.send"), "Send")
         self.send_button.clicked.connect(self._on_send_button_clicked)
         input_layout.addWidget(self.send_button)
 
-        from PySide6.QtWidgets import QMenu, QToolButton
+        # Other ways to stop, next to Cancel; shown only while a turn runs.
+        self.stop_menu_button = QToolButton()
+        self.stop_menu_button.setIcon(qta.icon("mdi6.debug-step-over"))
+        self.stop_menu_button.setFixedWidth(32)
+        self.stop_menu_button.setToolTip("Stop after this step, or stop now and abort the plan")
+        self.stop_menu_button.setAccessibleName("More ways to stop")
+        self.stop_menu_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._stop_menu = QMenu(self.stop_menu_button)
+        self._stop_menu.setToolTipsVisible(True)
+        self._stop_menu.aboutToShow.connect(self._build_stop_menu)
+        self.stop_menu_button.setMenu(self._stop_menu)
+        self.stop_menu_button.hide()
+        # Left of Send/Cancel, so accessories keep their place right after it.
+        input_layout.insertWidget(input_layout.indexOf(self.send_button), self.stop_menu_button)
+
         self.tune_button = QToolButton()
         self.tune_button.setIcon(qta.icon("mdi6.tune-variant"))
         self.tune_button.setFixedWidth(32)
@@ -469,8 +592,49 @@ class ClaudeAssistantWidget(QWidget):
 
         layout.addLayout(input_layout)
 
+        # Context meter: how full the assistant's context is, and Compact.
+        # Hidden until the backend reports a reading.
+        from PySide6.QtWidgets import QProgressBar
+
+        self._context_row = QWidget()
+        context_layout = QHBoxLayout(self._context_row)
+        context_layout.setContentsMargins(0, 0, 0, 0)
+        context_layout.setSpacing(8)
+        self._context_bar = QProgressBar()
+        self._context_bar.setRange(0, 100)
+        self._context_bar.setTextVisible(False)
+        self._context_bar.setFixedSize(96, 6)
+        self._context_bar.setAccessibleName("Context used")
+        context_layout.addWidget(self._context_bar)
+        self._context_label = QLabel()
+        context_layout.addWidget(self._context_label)
+        context_layout.addStretch(1)
+        self.compact_button = QToolButton()
+        self.compact_button.setText("Compact")
+        self.compact_button.setIcon(qta.icon("mdi6.arrow-collapse-vertical"))
+        self.compact_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.compact_button.setAutoRaise(True)
+        self.compact_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.compact_button.setToolTip(
+            "Replace the conversation so far with a summary to free up context.\n"
+            "The assistant keeps the gist but loses the detail of earlier steps."
+        )
+        self.compact_button.clicked.connect(self._compact)
+        context_layout.addWidget(self.compact_button)
+        self._context_row.hide()
+        layout.addWidget(self._context_row)
+        self._context_reading = None  # latest ContextReading
+        self._context_warned = False  # the high-use notice was shown for this fill-up
+        self._compact_note: QLabel | None = None  # "Compacting..." line awaiting its result
+        self._compacted: tuple | None = None  # (note, text, tokens before) awaiting a reading
+
         # Track busy state for button toggling
         self._is_busy = False
+        self._accepting_input = True
+        self._soft_stop_pausing = False
+        self._pause_watch = QTimer(self)
+        self._pause_watch.setInterval(500)
+        self._pause_watch.timeout.connect(self._check_pause_reached)
         # Store default placeholder for restoration
         self._default_placeholder = (
             f"Hi {self.speaker_name}, Tell me about Lightfall...  (Shift+Enter for a new line)"
@@ -553,12 +717,26 @@ class ClaudeAssistantWidget(QWidget):
         if self._require_approval:
             self.agent.permission_requested.connect(self._on_permission_requested)
             self.agent.permission_expired.connect(self._on_permission_expired)
+            # Work proposals (plan-then-approve); absent on older or fake agents.
+            for name, slot in (("work_approval_requested", self._on_work_approval_requested),
+                               ("grant_changed", self._on_grant_changed)):
+                signal = getattr(self.agent, name, None)
+                if signal is not None:
+                    signal.connect(slot)
 
         # Partial streaming
         self.agent.partial_block_started.connect(self._on_partial_block_started)
         self.agent.partial_text.connect(self._on_partial_text)
         self.agent.partial_thinking.connect(self._on_partial_thinking)
         self.agent.partial_block_finished.connect(self._on_partial_block_finished)
+
+        # Context meter; absent on older or fake agents.
+        for name, slot in (("context_usage", self._on_context_usage),
+                           ("compacted", self._on_compacted),
+                           ("cockpit_reset", self._reset_context_meter)):
+            signal = getattr(self.agent, name, None)
+            if signal is not None:
+                signal.connect(slot)
 
         # Task tool subagent progress
         self.agent.task_started.connect(self._on_task_started)
@@ -577,19 +755,177 @@ class ClaudeAssistantWidget(QWidget):
 
     @Slot()
     def _send_query(self) -> None:
-        """Send the text typed in the input field."""
-        prompt = self.input_field.toPlainText().strip()
+        """Send the text typed in the input field.
+
+        While a turn is running the message steers it: the agent takes it in at
+        its next step. A backend that cannot do that gets it after the turn.
+        """
+        prompt = self._take_prompt()
 
         if not prompt:
             return
 
-        if self.agent.is_busy():
-            self._append_system_message("Please wait for the current query to complete...")
+        if self._is_busy or self.agent.is_busy():
+            if self._can_steer():
+                self._send_steering(prompt)
+            else:
+                self._queue_prompt(prompt)
+                self.placeholder_flash(
+                    f"Queued: {self.speaker_name} gets it when this turn ends", 2500
+                )
             return
 
-        # Clear input
-        self.input_field.clear()
         self._send_prompt(prompt)
+
+    @Slot()
+    def _queue_query(self) -> None:
+        """Ctrl+Enter: hold the typed text until the running turn ends."""
+        if not (self._is_busy or self.agent.is_busy()):
+            self._send_query()
+            return
+        prompt = self._take_prompt()
+        if not prompt:
+            return
+        self._queue_prompt(prompt)
+
+    def _take_prompt(self) -> str:
+        """The typed text with its attachments, clearing both; "" if there is nothing.
+
+        A device named with "@" comes along as an attachment too.
+        """
+        text = self.input_field.toPlainText().strip()
+        items = self._attachments.items()
+        if not text and not items:
+            return ""
+        mentioned = set(re.findall(r"(?<!\S)@([\w.:-]+)", text))
+        if mentioned:
+            have = {a.label for a in items if a.kind == "device"}
+            for device in attach.catalog_devices():
+                if device.name in mentioned and device.name not in have \
+                        and len(items) < attach.MAX_ATTACHMENTS:
+                    items.append(attach.device_attachment(device))
+        self.input_field.clear()
+        self._attachments.clear()
+        return compose(text, items)
+
+    # --- Adding things to the message ---
+
+    def _build_add_menu(self) -> None:
+        menu = self._add_menu
+        menu.clear()
+        window = self.target_window
+        if window is not None:
+            menu.addAction(qta.icon("mdi6.monitor-screenshot"), "Screenshot of the window",
+                           lambda: self._attach_widget(window, "Window screenshot"))
+            panels = self._visible_panels()
+            if panels:
+                sub = menu.addMenu(qta.icon("mdi6.dock-window"), "Screenshot of a panel")
+                self._add_submenu = sub  # keep the wrapper: Qt deletes the menu with it
+                for title, panel in panels:
+                    sub.addAction(title, lambda p=panel, t=title: self._attach_widget(p, t))
+        menu.addAction(qta.icon("mdi6.paperclip"), "Image or file…", self._attach_files)
+        menu.addAction(qta.icon("mdi6.chip"), "Device…", self._attach_device)
+        menu.addAction(qta.icon("mdi6.chart-line"), "Run…", self._attach_run)
+
+    def _visible_panels(self) -> list[tuple[str, QWidget]]:
+        """(title, widget) of each panel showing in the target window."""
+        window = self.target_window
+        ids = getattr(window, "list_open_panels", None)
+        get = getattr(window, "get_panel", None)
+        if not callable(ids) or not callable(get):
+            return []
+        out = []
+        try:
+            for panel_id in ids():
+                panel = get(panel_id)
+                if panel is not None and shiboken6.isValid(panel) and panel.isVisible():
+                    out.append((panel.windowTitle() or str(panel_id), panel))
+        except Exception as e:  # noqa: BLE001 - a menu must still open
+            logger.debug("Assistant: could not list panels for screenshots: {}", e)
+        return sorted(out, key=lambda item: item[0].lower())
+
+    def _add_attachment(self, make) -> None:
+        """Run *make* and add what it returns; say why in the input if it cannot."""
+        try:
+            attachment = make()
+        except AttachmentError as e:
+            self.placeholder_flash(str(e), 4000)
+            return
+        if not self._attachments.add(attachment) \
+                and len(self._attachments.items()) >= attach.MAX_ATTACHMENTS:
+            self.placeholder_flash(
+                f"A message takes at most {attach.MAX_ATTACHMENTS} attachments", 3000)
+        self.input_field.setFocus()
+
+    def _attach_widget(self, widget: QWidget, label: str) -> None:
+        self._add_attachment(lambda: attach.widget_attachment(widget, label))
+
+    def _attach_files(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add images or files to your message")
+        self._attach_paths(paths)
+
+    @Slot(list)
+    def _attach_paths(self, paths: list) -> None:
+        for path in paths:
+            self._add_attachment(lambda p=path: attach.path_attachment(p))
+
+    @Slot(object)
+    def _attach_pasted_image(self, image) -> None:
+        self._add_attachment(lambda: attach.image_attachment(image))
+
+    def _attach_device(self) -> None:
+        devices = attach.catalog_devices()
+        if not devices:
+            self.placeholder_flash("No devices in the catalog yet", 3000)
+            return
+        picker = attach.DevicePicker(devices, self)
+        if picker.exec() and picker.selected() is not None:
+            device = picker.selected()
+            self._add_attachment(lambda: attach.device_attachment(device))
+
+    def _attach_run(self) -> None:
+        """Pick a recent run; the catalog is read off the GUI thread."""
+        from lightfall.utils.threads import QThreadFuture
+
+        picker = attach.RunPicker(self)
+
+        def loaded(runs) -> None:
+            if shiboken6.isValid(picker):
+                picker.set_runs(runs)
+
+        def failed(exc) -> None:
+            if shiboken6.isValid(picker):
+                picker.set_error(str(exc) if isinstance(exc, AttachmentError)
+                                 else f"The data catalog could not be read: {exc}")
+
+        self._runs_future = QThreadFuture(
+            attach.fetch_recent_runs, callback_slot=loaded, except_slot=failed,
+            name="assistant-recent-runs", log_exceptions=False,
+        )
+        self._runs_future.start()
+        if picker.exec() and picker.selected() is not None:
+            run = picker.selected()
+            self._add_attachment(lambda: attach.run_attachment(run))
+
+    def _can_steer(self) -> bool:
+        """The backend takes a message into the turn that is running."""
+        can = getattr(self.agent, "can_steer", None)
+        return bool(can()) if callable(can) else False
+
+    def _send_steering(self, prompt: str) -> None:
+        """Send ``prompt`` into the running turn and show it in the chat."""
+        self._append_user_message(prompt, label="You · steering")
+        logger.debug("Assistant: steering message sent mid-turn")
+        self.agent.query_sync(prompt)
+
+    def _queue_prompt(self, prompt: str) -> None:
+        """Hold ``prompt`` in the queue strip; it goes when the session is idle."""
+        if self.voice_queue is None:  # no queue to hold it: send it now
+            self._send_steering(prompt)
+            return
+        self.voice_queue.push(prompt)
 
     def _send_prompt(self, prompt: str) -> None:
         """Show ``prompt`` as a user message and start a turn with it."""
@@ -607,10 +943,299 @@ class ClaudeAssistantWidget(QWidget):
     def _cancel_query(self) -> None:
         """Cancel the current query."""
         if self.agent.cancel():
-            self._set_busy_state(True, "Cancelling...")
+            self._set_busy_state(True, "Cancelling...", accept_input=False)
             self.send_button.setEnabled(False)  # Disable while cancelling
         else:
             self._append_system_message("No query to cancel")
+
+    # --- Context meter / compact ---
+
+    @Slot(dict)
+    def _on_context_usage(self, info: dict) -> None:
+        """Show the latest context-window reading; warn once when it runs high."""
+        from lightfall.claude.cockpit import CONTEXT_WARN_PCT, ContextReading, tokens_text
+
+        reading = ContextReading.from_usage(info)
+        if reading is None:
+            return
+        if self._compacted is not None:
+            note, text, before = self._compacted
+            self._compacted = None
+            if before and reading.total is not None:
+                safe_call(note, "setText", f"{text} Context went from "
+                          f"{tokens_text(before)} to {tokens_text(reading.total)} tokens.")
+        self._context_reading = reading
+        self._context_bar.setValue(min(100, round(reading.pct)))
+        self._context_label.setText(reading.label())
+        self._context_label.setToolTip(reading.tooltip())
+        self._context_bar.setToolTip(reading.tooltip())
+        colors = self._get_theme_colors()
+        chunk = {"ok": colors["system"], "warn": "#d9912b", "high": colors["error"]}[reading.level]
+        self._context_bar.setStyleSheet(
+            "QProgressBar { border: none; border-radius: 3px; "
+            "background: palette(mid); }"
+            f"QProgressBar::chunk {{ border-radius: 3px; background: {chunk}; }}"
+        )
+        text = colors["system"] if reading.level == "ok" else chunk
+        self._context_label.setStyleSheet(
+            f"QLabel {{ color: {text}; font-size: {scaled_pt(8)}pt; }}"
+        )
+        self.compact_button.setVisible(self._can_compact())
+        self._context_row.show()
+        if reading.level == "high" and not self._context_warned:
+            self._context_warned = True
+            if self._can_compact():
+                self._append_system_message(reading.warning())
+        elif reading.pct < CONTEXT_WARN_PCT:
+            self._context_warned = False  # compacted or reset: warn again next time
+
+    def _can_compact(self) -> bool:
+        return bool(getattr(self.backend_info.caps, "compact", False)) and callable(
+            getattr(self.agent, "compact", None))
+
+    @Slot()
+    def _compact(self) -> None:
+        """Ask the assistant to summarize the conversation so far."""
+        if not self._can_compact():
+            return
+        if not self._can_send_now() or self.agent.is_busy():
+            self.placeholder_flash("Compact when this turn has finished", 2500)
+            return
+        self._compact_note = self._append_system_message("Compacting the conversation…")
+        self._turn_errored = False
+        self._set_busy_state(True, "Compacting the conversation...")
+        self.query_started.emit()
+        if not self.agent.compact():
+            self._compact_note.setText("Could not compact the conversation right now")
+            self._compact_note = None
+            self._set_busy_state(False)
+
+    @Slot(dict)
+    def _on_compacted(self, info: dict) -> None:
+        """The backend summarized the conversation (asked for, or on its own)."""
+        note, self._compact_note = self._compact_note, None
+        if info.get("trigger") == "manual":
+            text = "Conversation compacted."
+            if note is not None:
+                safe_call(note, "setText", text)
+            else:
+                note = self._append_system_message(text)
+        else:
+            text = ("The conversation filled the assistant's context and was summarized "
+                    "automatically. It may have lost detail from earlier steps.")
+            note = self._append_system_message(text)
+        # The next reading says what it saved; the backend's own figures leave
+        # out the fixed part of the context (instructions, tools).
+        before = self._context_reading.total if self._context_reading else None
+        self._compacted = (note, text, before)
+
+    @Slot()
+    def _reset_context_meter(self) -> None:
+        self._context_reading = None
+        self._context_warned = False
+        self._compact_note = None
+        self._compacted = None
+        self._context_row.hide()
+
+    # --- Stop after this step / stop now ---
+
+    @staticmethod
+    def _engine():
+        """The acquisition engine if one exists (never creates one)."""
+        try:
+            from lightfall.acquire.engine import peek_engine
+
+            return peek_engine()
+        except Exception:  # noqa: BLE001 - no engine is a normal state
+            return None
+
+    def _engine_state_name(self) -> str:
+        engine = self._engine()
+        try:
+            return engine.state_name.upper() if engine is not None else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _build_stop_menu(self) -> None:
+        menu = self._stop_menu
+        menu.clear()
+        soft = menu.addAction(qta.icon("mdi6.debug-step-over"), "Stop after this step")
+        soft.setToolTip(
+            "The action in progress finishes (a running plan pauses at its next "
+            "checkpoint); nothing new starts."
+        )
+        soft.setEnabled(not self._soft_stop_requested)
+        soft.triggered.connect(lambda _checked=False: self._stop_after_step())
+        plan_active = self._engine_state_name() in ("RUNNING", "PAUSED")
+        foreign = plan_active and self._plan_is_operators()
+        if foreign:
+            soft.setToolTip(
+                "The action in progress finishes; nothing new starts. The plan in "
+                f"the RunEngine was not started by {self.speaker_name} and keeps running."
+            )
+        hard = menu.addAction(
+            qta.icon("mdi6.stop-circle-outline"),
+            "Stop now and abort the plan" if plan_active and not foreign else "Stop now",
+        )
+        if foreign:
+            hard.setToolTip(
+                f"Stops {self.speaker_name}. The plan in the RunEngine was not "
+                f"started by {self.speaker_name} and keeps running."
+            )
+            both = menu.addAction(
+                qta.icon("mdi6.stop-circle"), "Stop now and abort the running plan")
+            both.setToolTip(
+                f"Stops {self.speaker_name} and also aborts the plan in the "
+                f"RunEngine, which {self.speaker_name} did not start."
+            )
+            both.triggered.connect(
+                lambda _checked=False: self._stop_now(abort_operators_plan=True))
+        else:
+            hard.setToolTip(
+                f"Stops {self.speaker_name} and aborts the plan in the RunEngine."
+                if plan_active else f"Stops {self.speaker_name} (no plan is running)."
+            )
+        hard.triggered.connect(lambda _checked=False: self._stop_now())
+
+    def _plan_is_operators(self) -> bool:
+        """The plan in the engine is known to have been started by the operator.
+
+        False when an assistant tool submitted it, and when the engine cannot
+        say (then the stop buttons treat it as the assistant's, as before).
+        """
+        from lightfall.utils.provenance import OPERATOR
+
+        try:
+            current = self._engine().get_current_procedure()
+        except Exception:  # noqa: BLE001 - no engine, or one without a queue
+            return False
+        return getattr(current, "submitted_by", "") == OPERATOR
+
+    def _stop_after_step(self) -> None:
+        """Soft stop: the current action finishes, then the turn ends.
+
+        Refuses every further tool call this turn (the agent is told why and
+        reports), and asks a running plan to pause at its next checkpoint
+        (Bluesky's deferred pause), where it can be resumed or aborted. A plan
+        the operator started is left running.
+        """
+        if not self._is_busy or self._soft_stop_requested:
+            return
+        request = getattr(self.agent, "request_stop_after_step", None)
+        enforced = bool(request()) if callable(request) else False
+        pausing = False
+        engine = self._engine()
+        if (engine is not None and self._engine_state_name() == "RUNNING"
+                and not self._plan_is_operators()):
+            try:
+                engine.pause(defer=True)
+                pausing = True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Assistant: deferred pause failed: {}", exc)
+        if not enforced and not pausing:
+            self._append_system_message(
+                "Stop after this step is not available for this session; use Cancel."
+            )
+            return
+        self._soft_stop_requested = True
+        self._soft_stop_pausing = pausing
+        self._append_system_message(
+            "Stopping after this step: the action in progress finishes and nothing new starts."
+            + (" The plan pauses at its next checkpoint." if pausing else "")
+        )
+        self.input_field.setPlaceholderText("Stopping after this step...")
+
+    def _stop_now(self, abort_operators_plan: bool = False) -> None:
+        """Hard stop: abort the plan in the RunEngine and cancel the turn.
+
+        A plan the operator started is aborted only with ``abort_operators_plan``.
+        """
+        self._end_work_grant("Stop now was pressed")
+        engine = self._engine()
+        plan_active = (engine is not None
+                       and self._engine_state_name() in ("RUNNING", "PAUSED"))
+        if plan_active and self._plan_is_operators() and not abort_operators_plan:
+            self._append_system_message(
+                f"The plan in the RunEngine was not started by {self.speaker_name} "
+                "and keeps running."
+            )
+        elif plan_active:
+            try:
+                if engine.abort(reason="Stopped from the assistant panel"):
+                    self._append_system_message("Plan aborted")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Assistant: plan abort failed: {}", exc)
+                self._append_error_message(f"Could not abort the plan: {exc}")
+        self._soft_stop_requested = False
+        self._soft_stop_pausing = False
+        if self._is_busy:
+            self._cancel_query()
+
+    def _finish_soft_stop(self) -> None:
+        """The turn ended: if the soft stop left a plan paused, offer what next."""
+        if not self._soft_stop_requested:
+            return
+        self._soft_stop_requested = False
+        pausing, self._soft_stop_pausing = self._soft_stop_pausing, False
+        state = self._engine_state_name()
+        if state == "PAUSED":
+            self._append_paused_plan_card()
+        elif pausing and state == "RUNNING":
+            # The pause was asked for but the plan has not reached its
+            # checkpoint yet (the last point is still finishing): keep watching.
+            self._pause_watch.start()
+
+    def _check_pause_reached(self) -> None:
+        state = self._engine_state_name()
+        if state == "RUNNING" and not self._is_busy:
+            return
+        self._pause_watch.stop()
+        if state == "PAUSED" and not self._is_busy:
+            self._append_paused_plan_card()
+
+    def _append_paused_plan_card(self) -> None:
+        colors = self._get_theme_colors()
+        card = self._create_card(
+            "The plan is paused at a checkpoint. Resume it to carry on from "
+            "there, or abort it.",
+            accent=colors["system"], label="Plan paused", label_color=colors["system"],
+        )
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 4, 0, 0)
+        row.setSpacing(8)
+        resume_btn = QPushButton("Resume plan")
+        abort_btn = QPushButton("Abort plan")
+        row.addWidget(resume_btn)
+        row.addWidget(abort_btn)
+        row.addStretch(1)
+        card.layout().addLayout(row)
+        body = self._find_body_label(card)
+
+        def settle(text: str) -> None:
+            resume_btn.setEnabled(False)
+            abort_btn.setEnabled(False)
+            if body is not None:
+                body.setText(text)
+
+        def act(resume: bool) -> None:
+            engine = self._engine()
+            if engine is None or self._engine_state_name() != "PAUSED":
+                settle("The plan is no longer paused.")
+                return
+            try:
+                if resume:
+                    engine.resume()
+                    settle("Plan resumed.")
+                else:
+                    engine.abort(reason="Aborted from the assistant panel after a pause")
+                    settle("Plan aborted.")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Assistant: paused-plan action failed: {}", exc)
+                settle(f"That did not work: {exc}")
+
+        resume_btn.clicked.connect(lambda: act(True))
+        abort_btn.clicked.connect(lambda: act(False))
+        self._add_widget(card)
 
     def _on_reset_conversation(self) -> None:
         """Reset the conversation — clear chat and start fresh."""
@@ -632,6 +1257,11 @@ class ClaudeAssistantWidget(QWidget):
         for widget in self._pending_question_widgets.values():
             widget.deleteLater()
         self._pending_question_widgets.clear()
+        for card in [*self._work_cards.values(), self._active_work_card]:
+            if card is not None:
+                card.deleteLater()
+        self._work_cards.clear()
+        self._active_work_card = None
         # Clear any in-progress streaming bubbles
         self._streaming_bubbles.clear()
         # Verbose fragments were children of the chat layout (deleted above)
@@ -658,6 +1288,8 @@ class ClaudeAssistantWidget(QWidget):
             )
             self._bus_card_widgets[id(entry)] = frame
         self.bus_pending_changed.emit(self._bus_card_model.pending_count())
+
+        self._attachments.clear()
 
         # Reset busy state
         self._set_busy_state(False)
@@ -749,7 +1381,7 @@ class ClaudeAssistantWidget(QWidget):
 
     def submit_user_prompt(
         self, text: str, *, source: str = "voice"
-    ) -> Literal["answered", "sent", "queued", "ignored"]:
+    ) -> Literal["answered", "sent", "steered", "queued", "ignored"]:
         """Submit ``text`` as a user prompt without touching the input field.
 
         - ``"ignored"``: ``text`` is blank, or a question card is showing but
@@ -760,6 +1392,8 @@ class ClaudeAssistantWidget(QWidget):
           question of the oldest one (whether or not that completed the card).
         - ``"sent"``: the session was idle (not cancelling, no permission card,
           nothing queued), so a turn started with ``text``.
+        - ``"steered"``: a turn is running and can take a message (see
+          ``_can_steer_now``); ``text`` joined it, as a typed Enter would.
         - ``"queued"``: otherwise; it waits in ``voice_queue``.
         """
         text = text.strip()
@@ -774,6 +1408,10 @@ class ClaudeAssistantWidget(QWidget):
         if self._can_send_now() and (queue is None or len(queue) == 0):
             self._send_prompt(text)
             return "sent"
+        if self._can_steer_now():
+            self._send_steering(text)
+            logger.debug("Assistant: {} prompt steered the running turn", source)
+            return "steered"
         if queue is None:
             return "ignored"
         queue.push(text)
@@ -782,7 +1420,24 @@ class ClaudeAssistantWidget(QWidget):
 
     def _can_send_now(self) -> bool:
         """Idle: no turn running or cancelling, and no permission card waiting."""
-        return not self._is_busy and not self._pending_permission_widgets
+        return (not self._is_busy and not self._pending_permission_widgets
+                and not getattr(self, "_work_cards", None))
+
+    def _can_steer_now(self) -> bool:
+        """A prompt that arrives now may join the running turn.
+
+        Not while a cancel settles or a permission or work card waits: the turn
+        is stopped there, and a spoken word may be meant for the card. Not past
+        prompts already waiting either, so nothing overtakes them.
+        """
+        queue = self.voice_queue
+        return bool(
+            self._is_busy and self._accepting_input
+            and not self._pending_permission_widgets
+            and not getattr(self, "_work_cards", None)
+            and (queue is None or (len(queue) == 0 and not queue.held))
+            and self._can_steer()
+        )
 
     def _drain_voice_queue(self) -> None:
         """Send the next queued prompt, if not paused or held and the session is idle."""
@@ -1134,24 +1789,35 @@ class ClaudeAssistantWidget(QWidget):
         prefs_dialog.PreferencesDialog(self.window(), initial_page="claude").exec()
         self._check_sign_in(refresh=True)
 
-    def _set_busy_state(self, busy: bool, status_text: str = "") -> None:
+    def _set_busy_state(self, busy: bool, status_text: str = "", *,
+                        accept_input: bool = True) -> None:
         """Set the busy state of the widget.
 
         Args:
             busy: True if a query is in progress.
             status_text: Text to show in the input field placeholder.
+            accept_input: While busy, keep the input live so the user can steer
+                the turn (Enter) or queue a message (Ctrl+Enter). False while a
+                cancel settles.
         """
         self._is_busy = busy
+        self._accepting_input = accept_input
 
         if busy:
-            # Disable input, show status as placeholder
-            self.input_field.setEnabled(False)
-            self.input_field.setPlaceholderText(status_text or "Processing...")
+            # Show status as placeholder; the input stays live for steering
+            status = status_text or "Processing..."
+            self.input_field.setEnabled(accept_input)
+            self.input_field.setPlaceholderText(
+                f"{status}  Enter adds a message now, Ctrl+Enter after this turn"
+                if accept_input else status
+            )
             self.send_button.setIcon(qta.icon("mdi6.stop"))
             self.send_button.setText("Cancel")
             self.send_button.setEnabled(True)
+            self.stop_menu_button.setVisible(accept_input)
             self.reset_button.setEnabled(False)
             self.tune_button.setEnabled(False)
+            self.compact_button.setEnabled(False)
         else:
             # Enable input, restore placeholder, change button back
             self.input_field.setEnabled(True)
@@ -1159,8 +1825,13 @@ class ClaudeAssistantWidget(QWidget):
             self.send_button.setIcon(qta.icon("mdi6.send"))
             self.send_button.setText("Send")
             self.send_button.setEnabled(True)
+            self.stop_menu_button.hide()
             self.reset_button.setEnabled(True)
             self.tune_button.setEnabled(True)
+            self.compact_button.setEnabled(True)
+            if self._compact_note is not None:  # the turn ended without a summary
+                safe_call(self._compact_note, "setText", "Nothing was compacted")
+                self._compact_note = None
             self.input_field.setFocus()
 
     @Slot(str)
@@ -1182,6 +1853,7 @@ class ClaudeAssistantWidget(QWidget):
                 accent="#9c27b0",
                 label=self.speaker_name,
                 label_color="#9c27b0",
+                actions=True,  # usable once the block is complete
             )
         elif kind == "thinking":
             frame = self._create_card(
@@ -1236,6 +1908,7 @@ class ClaudeAssistantWidget(QWidget):
             # One markdown render at end — see spec for the perf rationale.
             from lightfall.claude.markdown import render_markdown
             bubble.label.setText(render_markdown(bubble.buffer))
+            self._set_message_source(bubble.frame, bubble.buffer)
         elif bubble.kind == "thinking":
             # Thinking stays plaintext, but re-render once without the trailing
             # newline(s) the model appends — otherwise _escape_html's "\n"->"<br>"
@@ -1295,6 +1968,7 @@ class ClaudeAssistantWidget(QWidget):
             self.voice_queue.pause()
         self._append_error_message(error)
         self._set_busy_state(False)
+        self._finish_soft_stop()
 
     def _finalize_open_fragments(self, cancelled: bool) -> None:
         """Close what a turn left open: render streaming bubbles; on cancel, stop task cards.
@@ -1315,6 +1989,7 @@ class ClaudeAssistantWidget(QWidget):
         self._finalize_open_fragments(cancelled=False)
         self._withdraw_stale_cards()
         self._set_busy_state(False)
+        self._finish_soft_stop()
         # A turn that finished without error lifts a sticky error pause.
         if not self._turn_errored and self.voice_queue is not None:
             self.voice_queue.resume()
@@ -1348,6 +2023,7 @@ class ClaudeAssistantWidget(QWidget):
         self._append_system_message("Query cancelled")
         self._withdraw_stale_cards()
         self._set_busy_state(False)
+        self._finish_soft_stop()
         # Stop keeps the queue; the next prompt goes once the stop settles.
         self._drain_voice_queue()
 
@@ -1369,7 +2045,9 @@ class ClaudeAssistantWidget(QWidget):
         self._pending_tool_names[request_id] = tool_name
 
         # Create permission widget
-        widget = PermissionRequestWidget(request_id, tool_name, tool_input)
+        manager = getattr(self.agent, "permission_manager", None)
+        note = manager.grant_note(request_id) if hasattr(manager, "grant_note") else ""
+        widget = PermissionRequestWidget(request_id, tool_name, tool_input, note=note)
         widget.allowed.connect(self._on_permission_allowed)
         widget.denied.connect(self._on_permission_denied)
 
@@ -1440,6 +2118,15 @@ class ClaudeAssistantWidget(QWidget):
     def _on_permission_expired(self, request_id: str) -> None:
         """A request ended unanswered (timed out or cancelled): withdraw its card."""
         tool_name = self._pending_tool_names.get(request_id)
+        if request_id in getattr(self, "_work_cards", {}):
+            self._append_system_message("✗ Work proposal expired unanswered")
+            self._remove_work_card(request_id)
+            return
+        if request_id in self._pending_question_widgets:
+            self._append_system_message("✗ Question expired unanswered")
+            self._cleanup_question_widget(request_id)
+            self._drain_voice_queue()
+            return
         if request_id not in self._pending_permission_widgets:
             return
         display_name = self._format_tool_name(tool_name) if tool_name else "tool"
@@ -1459,11 +2146,12 @@ class ClaudeAssistantWidget(QWidget):
             widget.deleteLater()
 
         # Hide container if no more pending approvals or questions
+        if not self._has_docked_cards():
+            self._permission_container.hide()
         if (
             not self._pending_permission_widgets
             and not self._pending_question_widgets
         ):
-            self._permission_container.hide()
             # Update placeholder to show working state
             self.input_field.setPlaceholderText(f"{self.speaker_name} is working...")
         # A card resolved while idle may have been the only thing holding the queue.
@@ -1480,6 +2168,104 @@ class ClaudeAssistantWidget(QWidget):
             self._cleanup_permission_widget(request_id)
         for request_id in list(getattr(self, "_pending_question_widgets", {})):
             self._cleanup_question_widget(request_id)
+        # Proposals nobody answered go too; the card of work that was approved
+        # stays (docked while in force, then in the chat as the record).
+        for request_id in list(getattr(self, "_work_cards", {})):
+            self._remove_work_card(request_id)
+
+    def _has_docked_cards(self) -> bool:
+        return bool(
+            self._pending_permission_widgets
+            or self._pending_question_widgets
+            or getattr(self, "_work_cards", None)
+            or getattr(self, "_active_work_card", None) is not None
+        )
+
+    # --- Work proposals (plan-then-approve) ---
+
+    @Slot(str, dict)
+    def _on_work_approval_requested(self, request_id: str, view: dict) -> None:
+        """Show a multi-step work proposal for one approval."""
+        card = WorkProposalWidget(request_id, view)
+        card.approved.connect(self._on_work_approved)
+        card.declined.connect(self._on_work_declined)
+        card.revoke_requested.connect(
+            lambda _rid: self._end_work_grant("revoked by the user"))
+        card.expired.connect(lambda _rid: self._end_work_grant("its time limit passed"))
+        self._work_cards[request_id] = card
+        self._permission_layout.addWidget(card)
+        self._permission_container.show()
+        self.input_field.setPlaceholderText("Awaiting approval: proposed work")
+        self._append_system_message(
+            f"{self.speaker_name} proposes work for one approval: {view.get('title', '')}")
+        self.approval_needed.emit(request_id, "lightfall_propose_work", view)
+        card.setFocus()
+
+    def _on_work_approved(self, request_id: str) -> None:
+        card = self._work_cards.get(request_id)
+        respond = getattr(self.agent, "respond_to_work_approval", None)
+        if callable(respond):
+            respond(request_id, True, "")
+        title = card.view.get("title", "") if card is not None else ""
+        self._append_system_message(f"✓ Approved work: {title}")
+        self.approval_resolved.emit(request_id, True)
+        self.input_field.setPlaceholderText(f"{self.speaker_name} is working...")
+
+    def _on_work_declined(self, request_id: str, reason: str) -> None:
+        card = self._work_cards.get(request_id)
+        respond = getattr(self.agent, "respond_to_work_approval", None)
+        if callable(respond):
+            respond(request_id, False, reason)
+        title = card.view.get("title", "") if card is not None else ""
+        self._append_system_message(
+            f"✗ Declined work: {title}" + (f" ({reason})" if reason else ""))
+        self.approval_resolved.emit(request_id, False)
+        self._remove_work_card(request_id)
+        self.input_field.setPlaceholderText(f"{self.speaker_name} is working...")
+
+    def _remove_work_card(self, request_id: str) -> None:
+        card = self._work_cards.pop(request_id, None)
+        if card is not None:
+            self._permission_layout.removeWidget(card)
+            card.deleteLater()
+        if not self._has_docked_cards():
+            self._permission_container.hide()
+        self._drain_voice_queue()
+
+    def _end_work_grant(self, reason: str) -> None:
+        end = getattr(self.agent, "end_work_grant", None)
+        if callable(end):
+            end(reason)
+
+    @Slot(object)
+    def _on_grant_changed(self, grant) -> None:
+        """A grant came into force, was used, or ended: keep its card in step."""
+        if grant is None:
+            return
+        active = self._active_work_card
+        if active is not None and active.grant is grant:
+            if grant.ended is None:
+                active.refresh()
+                return
+            # Ended: the card leaves the dock and stays in the chat as the record.
+            active.set_ended()
+            self._active_work_card = None
+            self._permission_layout.removeWidget(active)
+            self._add_widget(active)
+            self._append_system_message(f"Approved work ended: {grant.ended}")
+            if not self._has_docked_cards():
+                self._permission_container.hide()
+            return
+        if grant.ended is not None:
+            return  # a grant we never showed (or already filed)
+        # A new grant: it belongs to the card the user just approved.
+        for request_id, card in list(self._work_cards.items()):
+            if card.state == "approved":
+                del self._work_cards[request_id]
+                card.set_grant(grant)
+                self._active_work_card = card
+                self._drain_voice_queue()
+                return
 
     @Slot(str, list)
     def _on_question_requested(
@@ -1512,10 +2298,7 @@ class ClaudeAssistantWidget(QWidget):
             self._permission_layout.removeWidget(widget)
             widget.deleteLater()
         # Hide the container only if nothing else is using it.
-        if (
-            not self._pending_permission_widgets
-            and not self._pending_question_widgets
-        ):
+        if not self._has_docked_cards():
             self._permission_container.hide()
 
     def _format_tool_name(self, name: str) -> str:
@@ -1562,10 +2345,14 @@ class ClaudeAssistantWidget(QWidget):
         label_color: str = "",
         italic: bool = False,
         small: bool = False,
+        actions: bool = False,
     ) -> QFrame:
         """Create a styled card widget (fragment-style box with accent bar).
 
         Returns a QFrame with a colored left border, label, and rich-text body.
+        ``actions``: give the card the copy / quote buttons of a chat message
+        (see ``_add_message_actions``; set the text they act on with
+        ``_set_message_source``).
         """
         palette = self.palette()
         base = palette.color(QPalette.ColorRole.Base)
@@ -1594,7 +2381,15 @@ class ClaudeAssistantWidget(QWidget):
                 f"font-weight: bold; font-size: {scaled_pt(8)}pt; color: {lc}; "
                 f"letter-spacing: 1px;"
             )
-            card_layout.addWidget(lbl)
+            if actions:
+                header = QHBoxLayout()
+                header.setContentsMargins(0, 0, 0, 0)
+                header.addWidget(lbl)
+                header.addStretch(1)
+                header.addWidget(self._add_message_actions(card))
+                card_layout.addLayout(header)
+            else:
+                card_layout.addWidget(lbl)
 
         body_label = QLabel()
         body_label.setWordWrap(True)
@@ -1620,6 +2415,107 @@ class ClaudeAssistantWidget(QWidget):
 
         card_layout.addWidget(body_label)
         return card
+
+    # --- Per-message actions (copy, quote, send again) ---
+
+    def _add_message_actions(self, card: QFrame) -> QWidget:
+        """The row of small buttons in a message card's header, shown on hover."""
+        from PySide6.QtWidgets import QToolButton
+
+        bar = QWidget()
+        bar.setObjectName("messageActions")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+
+        def button(key: str, icon: str, tip: str, slot) -> None:
+            b = QToolButton()
+            b.setIcon(qta.icon(icon))
+            b.setAutoRaise(True)
+            b.setFixedSize(20, 18)
+            b.setIconSize(QSize(13, 13))
+            b.setToolTip(tip)
+            b.setAccessibleName(tip)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False: slot(card))
+            b.setProperty("action", key)
+            row.addWidget(b)
+
+        button("copy", "mdi6.content-copy",
+               "Copy this message (or the part you selected)", self._copy_message)
+        button("quote", "mdi6.format-quote-close",
+               "Quote this message (or the part you selected) in your reply",
+               self._quote_message)
+        button("resend", "mdi6.replay", "Send this message again", self._resend_message)
+        row.itemAt(2).widget().hide()  # shown for the user's own messages only
+
+        # Keep the header the same height whether or not the buttons show.
+        policy = bar.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        bar.setSizePolicy(policy)
+        bar.hide()
+        card._message_actions = bar
+        card._message_source = ""
+        card._message_prompt = None
+        card.installEventFilter(self)
+        return bar
+
+    def eventFilter(self, obj, event) -> bool:
+        bar = getattr(obj, "_message_actions", None)
+        if bar is not None and shiboken6.isValid(bar):
+            if event.type() == event.Type.Enter:
+                bar.setVisible(bool(obj._message_source))
+            elif event.type() == event.Type.Leave:
+                bar.hide()
+        return super().eventFilter(obj, event)
+
+    @staticmethod
+    def _set_message_source(card: QFrame, text: str, prompt: str | None = None) -> None:
+        """What a card's actions act on: its plain ``text``; ``prompt`` (a user
+        message, attachments included) also allows sending it again."""
+        card._message_source = text
+        card._message_prompt = prompt
+        bar = getattr(card, "_message_actions", None)
+        if bar is not None:
+            for b in bar.findChildren(QWidget):
+                if b.property("action") == "resend":
+                    b.setVisible(prompt is not None)
+
+    def _message_text(self, card: QFrame) -> str:
+        """The part of the message the user selected, else all of it."""
+        body = self._find_body_label(card)
+        if body is not None and body.hasSelectedText():
+            return body.selectedText().replace("\u2029", "\n").replace("\u2028", "\n")
+        return getattr(card, "_message_source", "")
+
+    def _copy_message(self, card: QFrame) -> None:
+        text = self._message_text(card)
+        if text:
+            QApplication.clipboard().setText(text)
+            self.placeholder_flash("Copied", 1200)
+
+    def _quote_message(self, card: QFrame) -> None:
+        text = self._message_text(card).strip()
+        if not text:
+            return
+        quoted = "\n".join(f"> {line}" if line else ">" for line in text.splitlines())
+        existing = self.input_field.toPlainText()
+        if existing and not existing.endswith("\n"):
+            existing += "\n"
+        self.input_field.setPlainText(f"{existing}{quoted}\n\n")
+        cursor = self.input_field.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self.input_field.setTextCursor(cursor)
+        self.input_field.setFocus()
+
+    def _resend_message(self, card: QFrame) -> None:
+        prompt = getattr(card, "_message_prompt", None)
+        if not prompt:
+            return
+        if not self._can_send_now() or self.agent.is_busy():
+            self.placeholder_flash("Send it again when this turn has finished", 2500)
+            return
+        self._send_prompt(prompt)
 
     @staticmethod
     def _find_body_label(card: QFrame) -> QLabel | None:
@@ -1660,15 +2556,22 @@ class ClaudeAssistantWidget(QWidget):
         if not self._verbose_visible:
             widget.hide()
 
-    def _append_user_message(self, message: str) -> None:
-        """Append user message to chat display."""
+    def _append_user_message(self, message: str, label: str = "You") -> None:
+        """Append user message to chat display (attachments shown by name)."""
         colors = self._get_theme_colors()
+        text, attached = display_parts(message)
+        body = self._escape_html(text)
+        if attached:
+            names = self._escape_html(", ".join(attached))
+            body += ("<br>" if body else "") + f"<i>Attached: {names}</i>"
         card = self._create_card(
-            self._escape_html(message),
+            body,
+            actions=True,
             accent=colors["user"],
-            label="You",
+            label=label,
             label_color=colors["user"],
         )
+        self._set_message_source(card, text, prompt=message)
         self._add_widget(card)
 
     def _append_assistant_message(self, message: str) -> None:
@@ -1680,7 +2583,9 @@ class ClaudeAssistantWidget(QWidget):
             accent="#9c27b0",
             label=self.speaker_name,
             label_color="#9c27b0",
+            actions=True,
         )
+        self._set_message_source(card, message)
         self._add_widget(card)
 
     def _append_thinking_message(self, thinking: str) -> None:

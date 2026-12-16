@@ -27,6 +27,57 @@ Open the **Assistant** panel from the sidebar (lower section). Type
 in the input field and press Enter to send (Shift+Enter inserts a newline).
 The broom button clears the conversation and starts fresh.
 
+You can keep typing while the assistant works. **Enter** sends the message into
+the turn that is running: the assistant reads it at its next step (after the
+tool call in progress) and adjusts, and the chat shows it as *You · steering*.
+**Ctrl+Enter** holds the message in the queue strip above the input and sends
+it when the turn ends. **Cancel** stops the turn. With the agy backend a
+message cannot join a running turn, so Enter queues it as well.
+
+A prompt spoken through the voice plugin follows the same rule as Enter: while
+the assistant works it joins the running turn. It waits in the queue strip
+instead when the backend cannot take it, when a permission or work approval
+card is waiting, while a cancel settles, or when other prompts are already
+queued (so it does not overtake them). A spoken answer to a question card
+still goes to the card.
+
+### Stopping
+
+While the assistant works there are three ways to stop it:
+
+- **Cancel** stops the assistant's turn. A plan already running in the
+  RunEngine keeps running.
+- **Stop after this step** (the step-over button left of Cancel) lets the
+  action in progress finish and starts nothing new. Every further tool call in
+  the turn is refused, and the assistant reports what it did and what remains.
+  A running plan is asked to pause at its next checkpoint (Bluesky's deferred
+  pause), so the current move or scan point completes. When the turn ends, a
+  *Plan paused* card offers **Resume plan** and **Abort plan**; if the plan is
+  still finishing its last point then, the card appears once it has paused.
+- **Stop now and abort the plan** (same menu) aborts the plan in the RunEngine
+  and cancels the turn. With no plan running it reads **Stop now** and only
+  cancels.
+
+Both buttons act only on a plan the assistant started. The RunEngine records
+who submitted each plan, so a plan you started yourself (from a plan panel or
+the console) is left running: *Stop after this step* does not pause it, the
+hard stop reads **Stop now**, and a third entry, **Stop now and abort the
+running plan**, is there if you do want it aborted too.
+
+With the agy backend, answer a work proposal or a question card within about
+two and a half minutes: agy abandons a tool call after three, so the card is
+withdrawn first and the assistant is told there was no answer in time.
+
+With the agy backend the stop is enforced the same way (every further tool
+call is refused), but agy cannot be sent a message mid-turn, so it learns of
+the stop from the refusal of its next tool call.
+
+Sending the assistant a new message lifts *Stop after this step*.
+
+The history button in the panel's title bar lists recent sessions; pick one to
+resume it. **Browse all sessions…** opens a dialog where you can search past
+sessions by title or first prompt, read a session's transcript, and resume it.
+
 > 🖼️ **Image placeholder** — *Screenshot: Assistant panel with a short conversation and the input field at the bottom*
 
 Things you can ask, with the simulated devices as examples:
@@ -58,6 +109,63 @@ The assistant sees the same application state you do — the panel registry,
 the device catalog, the plan registry, run history — so its answers are about
 *your* session, not generic Bluesky advice.
 
+### Adding things to a message
+
+The **+** button left of the input adds context to the message you are writing:
+
+- **Screenshot of the window**, or **of a panel** (any panel that is showing), taken
+  at the moment you pick it.
+- **Image or file…** from disk. Images are sent as pictures. Text files (logs, scripts,
+  CSV; up to 200 kB) are sent as their text. Other files, such as HDF5 data, cannot be
+  attached; attach the run instead.
+- **Device…** from the catalog: its name, type, class and PV prefix, so the assistant
+  knows exactly which one you mean. It still reads the current value itself.
+- **Run…** from the data catalog: pick one of the twenty most recent runs. The assistant
+  gets its uid, plan, time, status, motors and detectors, and fetches the data itself
+  when it needs it. The list loads in the background, so the window stays responsive on
+  a slow catalog.
+
+You can also drop files onto the input, paste an image from the clipboard, and type
+**@** to pick a device by name; a device you mention this way is attached for you.
+
+Each attachment shows as a chip above the input until you send; the × on a chip removes
+it. A message takes at most eight. In the chat, your message lists what was attached by
+name. With the Claude backend the assistant sees pictures directly; with Gemini
+Enterprise (agy) it is given the picture's file path and opens it itself.
+
+### Copy, quote and send again
+
+Point at one of your messages or one of the assistant's replies and small buttons appear
+at its top right:
+
+- **Copy** puts the message on the clipboard. For a reply this is the text as the
+  assistant wrote it, including Markdown tables and code. If you have selected part of
+  the message, only that part is copied.
+- **Quote** adds the message (or the part you selected) to the input as a quotation, so
+  you can ask about it.
+- **Send again**, on your own messages, sends the same message once more, attachments
+  included. It adds a new turn; it does not undo what happened after the first time.
+
+### Context meter and Compact
+
+The assistant can only hold so much of a conversation at once. After its first reply
+a thin meter appears under the input box: **Context 62% · 124k of 200k**. It turns
+amber at 70% and red at 85%, and the chat shows a one-line notice the first time it
+goes red.
+
+When the context fills up, the assistant summarizes the earlier conversation on its own
+and carries on from the summary. That can happen in the middle of a long job, and the
+summary keeps the gist but not every detail (exact positions it read, the wording of
+what you asked). To choose the moment yourself, press **Compact** next to the meter
+while the assistant is idle, for example before you start a long scan or alignment.
+The chat then shows how far the context dropped. In a short conversation there is
+little to gain: most of the context is the assistant's fixed instructions and tools,
+which compacting does not shrink.
+
+If the assistant compacts on its own, the chat says so. **Reset conversation** (the
+broom) starts again from nothing instead. Compact is available with the Claude backend;
+the meter and button do not appear with Gemini Enterprise (agy).
+
 ## Approval prompts
 
 The assistant's tools follow a whitelist design: **read-only tools run
@@ -81,6 +189,52 @@ Plans the assistant submits go through the same path as plans you run
 yourself — including the Sample Metadata dialog and the RunEngine queue. You
 keep the toolbar pause/stop/abort controls regardless of who started the run.
 ```
+
+### Approving multi-step work once
+
+Some jobs need many hardware actions: stepping a motor across the beam while
+reading a signal, a scan followed by a move to the peak, several scans in a row.
+Instead of asking for each one, the assistant can propose the whole job. One card
+appears with:
+
+- the steps, in plain words;
+- a table of the motors that may move: where each is now, the range it may move
+  within, its limits, the largest travel that range allows, and how many moves;
+- any settings that may change and the values allowed;
+- any registered plans that may run, and how many times;
+- a time limit, and warnings (a range close to a limit, a long travel).
+
+**✓ Approve** lets calls inside that envelope run without further prompts.
+**✗ Decline** asks for an optional reason, which is sent to the assistant so it
+can adjust and propose again. The ranges on the card cannot be edited; decline and
+say what you want instead.
+
+While the approval is in force the card stays above the input, showing how much
+has been used, the time left and a **Revoke** button. Lightfall checks every
+hardware call against the envelope before it runs:
+
+- A move, setting change or plan run inside the envelope runs without a prompt.
+  A plan is simulated first and is covered only if every motor it moves is listed
+  and stays inside its range.
+- Anything outside the envelope shows the normal approval prompt, with a line
+  saying why it is outside. Allowing it does not widen the approval.
+- Plans written as code (`lightfall_run_plan_code`), checkpoint restores, and
+  shutters, valves and high-voltage devices are never covered. They always ask.
+- All other tools behave as before.
+
+The approval ends, and the card moves into the chat as a record saying why, when:
+
+- the assistant's turn ends;
+- the time limit passes;
+- you press **Revoke**, **Cancel**, **Stop after this step** or **Stop now**;
+- a hardware step fails, or a run is aborted or fails.
+
+After that, hardware calls ask one at a time again until you approve a new
+proposal. Each approval writes two logbook entries, tagged `approved-work`: one
+when you approve (steps and envelope) and one when it ends (what was used and why
+it ended).
+
+Proposals are not offered under the `bypassPermissions` mode, where nothing asks.
 
 ### Permission modes
 

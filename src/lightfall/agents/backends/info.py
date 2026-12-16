@@ -26,6 +26,7 @@ class BackendCaps:
     live_set_model: bool  # a model change applies without a respawn
     subagents: bool       # the backend runs SessionConfig.subagents
     live_set_effort: bool = False  # an effort change keeps the conversation (no rebuild)
+    compact: bool = False  # the session can summarize its own history on request
 
 
 @dataclass(frozen=True)
@@ -142,7 +143,8 @@ class ClaudeCodeInfo:
     kind = CLAUDE_CODE
     display_name = "Claude"
     # Effort is read at construction: a change rebuilds the agent (fresh session).
-    caps = BackendCaps(cost=True, live_set_model=True, subagents=True, live_set_effort=False)
+    caps = BackendCaps(cost=True, live_set_model=True, subagents=True, live_set_effort=False,
+                       compact=True)
     prompt_notes = _CLAUDE_PROMPT_NOTES
     subagent_tag = _CLAUDE_SUBAGENT_TAG
     subagent_note = _CLAUDE_SUBAGENT_NOTE

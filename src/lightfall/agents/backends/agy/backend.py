@@ -124,6 +124,10 @@ def _no_proxy_env() -> dict[str, str]:
     return {"NO_PROXY": value, "no_proxy": value}
 
 
+#: Below agy's 180 s limit on one MCP tool call, with room for the reply to travel.
+HUMAN_WAIT_LIMIT_S = 165.0
+
+
 class AgyCliBackend:
     """Run Lightfall agent turns through ``agy``."""
 
@@ -132,6 +136,12 @@ class AgyCliBackend:
                  location: str) -> None:
         self._cfg = cfg
         self._pm = permission_manager
+        # agy abandons an MCP tool call after 3 minutes (seen on 1.5.23; a
+        # "timeout" in mcp_config.json is not honoured). A card answered after
+        # that would approve work the agent was told had timed out, so cards
+        # give up first and the agent hears "no answer in time".
+        if permission_manager is not None:
+            permission_manager.max_human_wait_s = HUMAN_WAIT_LIMIT_S
         self._require_approval = require_approval
         self._agy = agy
         self._spec_name = spec_name
@@ -281,6 +291,9 @@ class AgyCliBackend:
             yield TurnErrorEvent("agy backend is not connected")
             return
         self._in_turn = True
+        from lightfall.agents.attachments import images_as_text
+
+        prompt = images_as_text(prompt)  # agy takes text; it can open the file itself
         try:
             async for ev in self._turn_with_subagents(prompt, cancelled, stopping):
                 yield ev

@@ -304,7 +304,7 @@ def scan(srcs: list[StorySource], root: Path | None = None) -> list[StoryRow]:
 
 # --- validation, serialization, saving ----------------------------------------------------
 
-FIELD_ORDER = ("title", "tags", "author", "driver", "given", "story", "operator",
+FIELD_ORDER = ("title", "tags", "author", "driver", "approvals", "given", "story", "operator",
                "operator_replies", "operator_interrupts", "expect", "checks", "touches", "sim",
                "agents", "repeat", "timeout_s", "max_turns")
 PROSE = {"given", "story", "operator"}

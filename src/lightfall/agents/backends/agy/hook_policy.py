@@ -30,7 +30,9 @@ _PREFIX = "lightfall_"
 HOOK_DECISION_TIMEOUT_S = 280
 
 # agy built-in -> Claude Code built-in it stands in for (the permission id).
-# Names verified against agy 1.4.1's tool registry.
+# Names verified against agy 1.4.1's tool registry; agy 1.5 (checked on 1.5.31)
+# still accepts them in an agent's ``tools:`` list but calls, and reports to this
+# hook, ``read_file``, ``write_file`` and ``edit_file`` instead.
 BUILTIN_PERMISSION_IDS: dict[str, str] = {
     "view_file": "Read",
     "list_dir": "LS",
@@ -40,6 +42,8 @@ BUILTIN_PERMISSION_IDS: dict[str, str] = {
     "replace_file_content": "Edit",
     "multi_replace_file_content": "MultiEdit",
     "edit_file": "Edit",
+    "read_file": "Read",
+    "write_file": "Write",
     "run_command": "Bash",
     "read_url_content": "WebFetch",
     "search_web": "WebSearch",
@@ -47,7 +51,12 @@ BUILTIN_PERMISSION_IDS: dict[str, str] = {
     # Claude's subagent tool, so the same approval rules apply.
     "invoke_subagent": "Task",
 }
-AGY_BUILTIN_TOOLS: tuple[str, ...] = tuple(BUILTIN_PERMISSION_IDS)
+# Names gated when agy reports them but not offered by name: agy 1.5 resolves the
+# 1.4 names to these, and refuses to start an agent that lists a tool under both
+# ("tool name conflict ... edit_file", seen on 1.5.23).
+_ALIASES = frozenset({"edit_file", "read_file", "write_file"})
+AGY_BUILTIN_TOOLS: tuple[str, ...] = tuple(
+    name for name in BUILTIN_PERMISSION_IDS if name not in _ALIASES)
 SUBAGENT_TOOL = "invoke_subagent"
 
 # Display-only keys agy adds to every tool call's args.
@@ -97,6 +106,14 @@ async def decide(payload: dict, *, permission_manager: Any, require_approval: bo
     args = call.get("args")
     if not isinstance(args, dict):
         args = {}
+
+    # "Stop after this step": nothing new starts, whatever the tool and whatever
+    # the approval mode. agy takes no message mid-turn, so this refusal is also
+    # how the agent hears of it.
+    if getattr(permission_manager, "stop_after_step_requested", False):
+        from lightfall.claude.permission_manager import STOP_AFTER_STEP_MESSAGE
+
+        return _deny(STOP_AFTER_STEP_MESSAGE)
 
     if name == "call_mcp_tool":
         key = _server_key(args.get("ServerName"), server_keys)

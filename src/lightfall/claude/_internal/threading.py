@@ -11,6 +11,7 @@ from typing import Any
 
 from PySide6.QtWidgets import QApplication
 
+from lightfall.utils.provenance import assistant_action
 from lightfall.utils.threads import invoke_in_main_thread, is_main_thread
 
 #: How long to wait for interrupted code to unwind before giving up.
@@ -28,6 +29,9 @@ def run_on_main_thread(
 
     If already on the main thread, calls directly. Otherwise marshals
     via Qt event and blocks until complete.
+
+    Only assistant tools come through here, so the call runs inside
+    ``assistant_action``: a plan it submits is recorded as the assistant's.
 
     Args:
         func: The function to run.
@@ -49,7 +53,8 @@ def run_on_main_thread(
     """
     app = QApplication.instance()
     if not app or is_main_thread():
-        return func(*args)
+        with assistant_action():
+            return func(*args)
 
     from lightfall.utils import main_thread_interrupt as mti
 
@@ -66,11 +71,12 @@ def run_on_main_thread(
     def _wrapper() -> None:
         result_holder["started"].set()
         try:
-            if interrupt_on_timeout:
-                with mti.armed(label):
+            with assistant_action():
+                if interrupt_on_timeout:
+                    with mti.armed(label):
+                        result_holder["value"] = func(*args)
+                else:
                     result_holder["value"] = func(*args)
-            else:
-                result_holder["value"] = func(*args)
         except (Exception, mti.AgentInterrupt) as exc:
             # AgentInterrupt must not escape into Qt's event dispatch.
             import traceback

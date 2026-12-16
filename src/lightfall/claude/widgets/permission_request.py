@@ -41,9 +41,12 @@ class PermissionRequestWidget(QFrame):
         request_id: str,
         tool_name: str,
         tool_input: dict,
-        parent: QWidget | None = None
+        parent: QWidget | None = None,
+        note: str = "",
     ):
         super().__init__(parent)
+        #: Why this call needs its own approval although work was approved (or "").
+        self.note = note
         self.request_id = request_id
         self.tool_name = tool_name
         self.tool_input = tool_input
@@ -114,6 +117,15 @@ class PermissionRequestWidget(QFrame):
         compact_row.addWidget(self.always_btn)
 
         main_layout.addLayout(compact_row)
+
+        self.note_label = None
+        if self.note:
+            self.note_label = QLabel(f"Outside the approved work: {self.note}. "
+                                     "Allowing it does not widen the approval.")
+            self.note_label.setTextFormat(Qt.TextFormat.PlainText)
+            self.note_label.setWordWrap(True)
+            self.note_label.setAccessibleName("Why this needs approval")
+            main_layout.addWidget(self.note_label)
 
         # === Details section (hidden by default) ===
         self.details_widget = QWidget()

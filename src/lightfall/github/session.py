@@ -91,7 +91,8 @@ class GitHubSession(QObject):
     def _on_state_changed(self, new_state: Any, _old_state: Any) -> None:
         from lightfall.auth.session import AuthState
 
-        if new_state != AuthState.AUTHENTICATED:
+        # An expired session keeps its user (and may be resumed): not a sign-out.
+        if new_state not in (AuthState.AUTHENTICATED, AuthState.EXPIRED):
             self.sign_out()
 
     def _on_user_changed(self, _user: Any) -> None:
