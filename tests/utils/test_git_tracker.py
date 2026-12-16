@@ -175,3 +175,29 @@ def test_head_commit_never_raises(tracker, repo_root, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", boom)
     assert t.head_commit(repo_root / "a.py") is None
+
+
+def test_runtime_dirs_are_excluded(tracker, repo_root):
+    """Logs, telemetry and checkpoints Lightfall writes are never tracked or shown."""
+    assert tracker.ensure_repo()
+    for d in ("logs", "telemetry", "checkpoints"):
+        (repo_root / d).mkdir()
+        (repo_root / d / "x.jsonl").write_text("{}\n", encoding="utf-8")
+    # Same names deeper in the tree (e.g. inside a plugin folder) stay visible.
+    (repo_root / "plugins" / "logs").mkdir(parents=True)
+    (repo_root / "plugins" / "logs" / "keep.py").write_text("X = 1\n", encoding="utf-8")
+    assert _git(repo_root, "status", "--porcelain", "--untracked-files=all") == (
+        "?? plugins/logs/keep.py"
+    )
+
+
+def test_excludes_appended_once_to_existing_file(tracker, repo_root):
+    assert tracker.ensure_repo()
+    exclude = repo_root / ".git" / "info" / "exclude"
+    exclude.write_text("# mine\nfoo/", encoding="utf-8")
+    tracker.ensure_repo()
+    tracker.ensure_repo()
+    lines = exclude.read_text(encoding="utf-8").splitlines()
+    assert lines[:2] == ["# mine", "foo/"]
+    for pattern in GitTracker.EXCLUDES:
+        assert lines.count(pattern) == 1

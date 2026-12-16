@@ -77,17 +77,26 @@ class GitTracker:
             logger.warning("Could not init git repo at {}: {}", self.repo_root, e)
             return False
 
-    def _ensure_excludes(self) -> None:
-        """Keep Python bytecode out of the history (``.git/info/exclude``).
+    #: Patterns kept out of the history via ``.git/info/exclude``.
+    EXCLUDES: ClassVar[tuple[str, ...]] = (
+        # Folder plugins are real packages, so importing them can leave
+        # ``__pycache__`` directories inside the tracked tree.
+        "__pycache__/",
+        "*.pyc",
+        # Runtime output Lightfall writes under ``~/lightfall/``
+        # (updates/deferred.py, agents/telemetry.py, acquire/checkpoints.py).
+        "/logs/",
+        "/telemetry/",
+        "/checkpoints/",
+    )
 
-        Folder plugins are real packages, so importing them can leave
-        ``__pycache__`` directories inside the tracked tree.
-        """
+    def _ensure_excludes(self) -> None:
+        """Keep bytecode and runtime output out of the history (``.git/info/exclude``)."""
         try:
             exclude = self.repo_root / ".git" / "info" / "exclude"
             existing = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
             lines = existing.splitlines()
-            missing = [p for p in ("__pycache__/", "*.pyc") if p not in lines]
+            missing = [p for p in self.EXCLUDES if p not in lines]
             if not missing:
                 return
             exclude.parent.mkdir(parents=True, exist_ok=True)
