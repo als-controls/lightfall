@@ -75,6 +75,7 @@ def test_compact_button_is_an_icon_beside_reset(w, monkeypatch):  # noqa: F811
     b = w.compact_button
     assert b.text() == "" and not b.icon().isNull() and b.toolTip()
     assert b.width() == w.reset_button.width() and type(b) is type(w.reset_button)
+    assert b.autoRaise()
     lay = w._input_layout
     assert lay.indexOf(b) + 1 == lay.indexOf(w.reset_button)
 

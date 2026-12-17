@@ -526,19 +526,35 @@ class ClaudeAssistantWidget(QWidget):
 
         from PySide6.QtWidgets import QMenu, QToolButton
 
-        self.add_button = QToolButton()
-        self.add_button.setIcon(qta.icon("mdi6.plus"))
-        self.add_button.setFixedWidth(32)
-        self.add_button.setToolTip(
+        input_layout.setSpacing(3)  # as in the icon sidebar
+        self._row_buttons: list[QToolButton] = []
+
+        def flat_button(icon: str, tooltip: str, name: str = "") -> QToolButton:
+            """Flat icon-only button, sized and spaced like the icon sidebar's."""
+            button = QToolButton()
+            button.setIcon(qta.icon(icon))
+            button.setAutoRaise(True)
+            button.setToolTip(tooltip)
+            button.setAccessibleName(name or tooltip)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._row_buttons.append(button)
+            return button
+
+        def menu_button(button: QToolButton, build) -> QMenu:
+            button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            # No drop-down arrow: it would widen the square (tooltip says it's a menu).
+            button.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }")
+            menu = QMenu(button)
+            menu.aboutToShow.connect(build)
+            button.setMenu(menu)
+            return menu
+
+        self.add_button = flat_button(
+            "mdi6.plus",
             "Add a screenshot, a file or a device to your message.\n"
-            "You can also drop or paste files and images, and type @ for a device."
-        )
-        self.add_button.setAccessibleName("Add to message")
-        self.add_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.add_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self._add_menu = QMenu(self.add_button)
-        self._add_menu.aboutToShow.connect(self._build_add_menu)
-        self.add_button.setMenu(self._add_menu)
+            "You can also drop or paste files and images, and type @ for a device.",
+            name="Add to message")
+        self._add_menu = menu_button(self.add_button, self._build_add_menu)
         input_layout.addWidget(self.add_button)
 
         self.input_field = _ChatInput()
@@ -552,57 +568,44 @@ class ClaudeAssistantWidget(QWidget):
         self.input_field.queue_requested.connect(self._queue_query)
         input_layout.addWidget(self.input_field)
 
-        self.send_button = QPushButton(qta.icon("mdi6.send"), "Send")
+        self.send_button = flat_button("mdi6.send", "Send your message", name="Send")
         self.send_button.clicked.connect(self._on_send_button_clicked)
         input_layout.addWidget(self.send_button)
 
         # Other ways to stop, next to Cancel; shown only while a turn runs.
-        self.stop_menu_button = QToolButton()
-        self.stop_menu_button.setIcon(qta.icon("mdi6.debug-step-over"))
-        self.stop_menu_button.setFixedWidth(32)
-        self.stop_menu_button.setToolTip("Stop after this step, or stop now and abort the plan")
-        self.stop_menu_button.setAccessibleName("More ways to stop")
-        self.stop_menu_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.stop_menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self._stop_menu = QMenu(self.stop_menu_button)
+        self.stop_menu_button = flat_button(
+            "mdi6.debug-step-over", "Stop after this step, or stop now and abort the plan",
+            name="More ways to stop")
+        self._stop_menu = menu_button(self.stop_menu_button, self._build_stop_menu)
         self._stop_menu.setToolTipsVisible(True)
-        self._stop_menu.aboutToShow.connect(self._build_stop_menu)
-        self.stop_menu_button.setMenu(self._stop_menu)
         self.stop_menu_button.hide()
         # Left of Send/Cancel, so accessories keep their place right after it.
         input_layout.insertWidget(input_layout.indexOf(self.send_button), self.stop_menu_button)
 
-        self.tune_button = QToolButton()
-        self.tune_button.setIcon(qta.icon("mdi6.tune-variant"))
-        self.tune_button.setFixedWidth(32)
-        self.tune_button.setToolTip("Model / reasoning effort")
-        self.tune_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.tune_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self._tune_menu = QMenu(self.tune_button)
-        self._tune_menu.aboutToShow.connect(self._build_tune_menu)
-        self.tune_button.setMenu(self._tune_menu)
+        self.tune_button = flat_button("mdi6.tune-variant", "Model / reasoning effort")
+        self._tune_menu = menu_button(self.tune_button, self._build_tune_menu)
         input_layout.addWidget(self.tune_button)
 
         # Compact: summarize the conversation to free up context. Hidden until
         # a context reading arrives from a backend that can compact.
-        self.compact_button = QPushButton(qta.icon("mdi6.arrow-collapse-vertical"), "")
-        self.compact_button.setFixedWidth(32)
-        self.compact_button.setToolTip(
+        self.compact_button = flat_button(
+            "mdi6.arrow-collapse-vertical",
             "Compact conversation: replace it with a summary to free up context.\n"
-            "The assistant keeps the gist but loses the detail of earlier steps."
-        )
-        self.compact_button.setAccessibleName("Compact conversation")
-        self.compact_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            "The assistant keeps the gist but loses the detail of earlier steps.",
+            name="Compact conversation")
         self.compact_button.clicked.connect(self._compact)
         self.compact_button.hide()
         input_layout.addWidget(self.compact_button)
 
-        self.reset_button = QPushButton(qta.icon("mdi6.broom"), "")
-        self.reset_button.setFixedWidth(32)
-        self.reset_button.setToolTip("Reset conversation")
-        self.reset_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_button = flat_button("mdi6.broom", "Reset conversation")
         self.reset_button.clicked.connect(self._on_reset_conversation)
         input_layout.addWidget(self.reset_button)
+
+        self._size_row_buttons()
+        from lightfall.ui.theme import ThemeManager
+
+        # Font-size changes emit theme_changed; button sizes are in pixels.
+        ThemeManager.get_instance().theme_changed.connect(self._size_row_buttons)
 
         layout.addLayout(input_layout)
 
@@ -627,6 +630,19 @@ class ClaudeAssistantWidget(QWidget):
         self._flash_timer = QTimer(self)
         self._flash_timer.setSingleShot(True)
         self._flash_timer.timeout.connect(self._end_placeholder_flash)
+
+    def _size_row_buttons(self, *_args: object) -> None:
+        """Size the input row's buttons like the icon sidebar's, at the current font."""
+        from PySide6.QtCore import QSize
+
+        from lightfall.ui.docking.icon_sidebar import IconStripButton
+        from lightfall.ui.theme import ThemeManager
+
+        scale = ThemeManager.get_instance().scale_px
+        icon, box = scale(IconStripButton.BASE_ICON_PX), scale(IconStripButton.BASE_BOX_PX)
+        for button in self._row_buttons:
+            button.setIconSize(QSize(icon, icon))
+            button.setFixedSize(box, box)
 
     def add_input_accessory(self, widget: QWidget) -> None:
         """Insert ``widget`` into the input row, immediately after the Send button."""
@@ -1782,7 +1798,8 @@ class ClaudeAssistantWidget(QWidget):
                 if accept_input else status
             )
             self.send_button.setIcon(qta.icon("mdi6.stop"))
-            self.send_button.setText("Cancel")
+            self.send_button.setToolTip("Cancel this turn")
+            self.send_button.setAccessibleName("Cancel")
             self.send_button.setEnabled(True)
             self.stop_menu_button.setVisible(accept_input)
             self.reset_button.setEnabled(False)
@@ -1793,7 +1810,8 @@ class ClaudeAssistantWidget(QWidget):
             self.input_field.setEnabled(True)
             self.input_field.setPlaceholderText(self._default_placeholder)
             self.send_button.setIcon(qta.icon("mdi6.send"))
-            self.send_button.setText("Send")
+            self.send_button.setToolTip("Send your message")
+            self.send_button.setAccessibleName("Send")
             self.send_button.setEnabled(True)
             self.stop_menu_button.hide()
             self.reset_button.setEnabled(True)

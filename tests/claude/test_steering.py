@@ -26,7 +26,7 @@ def test_enter_while_busy_steers_the_running_turn(w, qtbot):  # noqa: F811
     assert w.agent.sent == ["scan the sample", "use 20 points, not 10"]
     assert w.input_field.toPlainText() == ""
     assert len(w.voice_queue) == 0
-    assert w._is_busy and w.send_button.text() == "Cancel"
+    assert w._is_busy and w.send_button.accessibleName() == "Cancel"
     assert "YOU · STEERING" in " ".join(_labels(w)).upper()
 
 

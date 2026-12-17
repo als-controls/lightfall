@@ -482,3 +482,14 @@ def test_toolsearch_is_auto_approved_and_question_timeout_withdraws_the_card():
     pm.permission_expired.connect(expired.append)
     assert asyncio.run(pm.request_question([{"question": "q"}])) == (False, {})
     assert len(expired) == 1
+
+
+def test_input_row_buttons_are_all_flat(w):
+    """Same flat look as the title bar and sidebar: auto-raise tool buttons, named."""
+    from PySide6.QtWidgets import QToolButton
+    buttons = [w.add_button, w.send_button, w.stop_menu_button, w.tune_button,
+               w.compact_button, w.reset_button]
+    for b in buttons:
+        assert isinstance(b, QToolButton) and b.autoRaise() and b.accessibleName()
+        assert b.text() == "" and b.width() == b.height() == w.reset_button.width()
+    assert w._input_layout.spacing() == 3
