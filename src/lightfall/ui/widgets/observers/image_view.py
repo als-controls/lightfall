@@ -7,6 +7,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from lightfall.ui.widgets.observers.camera import CameraBase
+from lightfall.utils.logging import logger
 
 
 class CameraImageView(QWidget):
@@ -44,7 +45,7 @@ class CameraImageView(QWidget):
         bar.addWidget(self._status, 1)
         layout.addLayout(bar)
 
-        self._start_btn.clicked.connect(self.start)
+        self._start_btn.clicked.connect(self._on_start_clicked)
         self._stop_btn.clicked.connect(self.stop)
         self.frame_received.connect(self._on_frame_gui)
 
@@ -61,11 +62,25 @@ class CameraImageView(QWidget):
         if self._camera is None:
             raise RuntimeError("no camera set; construct with a camera or call set_camera() first")
         self._camera.open()
-        self._camera.start_stream(on_frame=self._on_frame_bg)
+        try:
+            self._camera.start_stream(on_frame=self._on_frame_bg)
+        except Exception:
+            self._camera.close()
+            raise
         self._streaming = True
         self._start_btn.setEnabled(False)
         self._stop_btn.setEnabled(True)
         self._status.setText("streaming")
+        self._status.setToolTip("")
+
+    def _on_start_clicked(self) -> None:
+        """Start button: a camera that cannot start says why in the status line."""
+        try:
+            self.start()
+        except Exception as exc:
+            logger.warning("Camera failed to start: {}", exc)
+            self._status.setText(f"cannot start: {exc}")
+            self._status.setToolTip(str(exc))
 
     def stop(self) -> None:
         if not self._streaming:

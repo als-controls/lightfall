@@ -105,3 +105,19 @@ def test_cameraimageview_cannot_change_camera_while_streaming(qapp):
         # Drain frame events queued by the camera thread before the widget is
         # collected; pending queued deliveries to a destroyed widget segfault.
         qapp.processEvents()
+
+
+def test_start_button_shows_why_a_camera_cannot_start(qapp):
+    class Broken(CameraBase):
+        closed = False
+        def open(self): raise RuntimeError("BCS API at host:5577 did not answer")
+        def close(self): type(self).closed = True
+        def start_stream(self, on_frame=None): pass
+        def stop_stream(self): pass
+        def get_latest_frame(self): return None
+
+    from lightfall.ui.widgets.observers import CameraImageView
+    view = CameraImageView(camera=Broken())
+    view._start_btn.click()  # must not raise out of the slot
+    assert "cannot start" in view._status.text() and "did not answer" in view._status.text()
+    assert view._start_btn.isEnabled() and not view._streaming
