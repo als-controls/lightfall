@@ -10,8 +10,6 @@ Provides tools for executing Python code in the embedded IPython console:
 
 from __future__ import annotations
 
-import io
-from contextlib import redirect_stderr, redirect_stdout
 from typing import Any
 
 from lightfall.plugins.agents._mcp_helpers import mcp_error, mcp_result
@@ -226,19 +224,10 @@ class IPythonToolsAgent(ToolPlugin):
                         "error": "IPython kernel not initialized",
                     })
 
-                kernel = panel._kernel_manager.kernel
-                shell = kernel.shell
-
-                # Execute with optional output capture
-                stdout_capture = io.StringIO()
-                stderr_capture = io.StringIO()
-
                 try:
-                    if capture_output:
-                        with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
-                            result = shell.run_cell(code, store_history=True)
-                    else:
-                        result = shell.run_cell(code, store_history=True)
+                    # Through the panel, so the console's input line is left alone.
+                    result, stdout_val, stderr_val = panel.run_agent_cell(
+                        code, capture_output=capture_output)
 
                     # Build response
                     response = {
@@ -247,8 +236,6 @@ class IPythonToolsAgent(ToolPlugin):
                     }
 
                     if capture_output:
-                        stdout_val = stdout_capture.getvalue()
-                        stderr_val = stderr_capture.getvalue()
                         if stdout_val:
                             response["stdout"] = stdout_val
                         if stderr_val:

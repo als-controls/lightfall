@@ -29,6 +29,68 @@ if TYPE_CHECKING:
 
 _PROVISIONAL_COMPLETER_PATCHED = False
 
+#: Session id stamped on the messages of cells an agent runs. The console drops
+#: them and shows a one-piece record instead: qtconsole (5.7) garbles
+#: multi-line output inserted above the prompt and can push a traceback into
+#: the user's input line, which then stops accepting input.
+AGENT_SESSION = "lightfall-agent"
+#: Longest code / output shown in an agent cell's record in the console.
+_AGENT_RECORD_LINES = 8
+_AGENT_RECORD_CHARS = 600
+
+_CONSOLE_CLASS = None
+
+
+def _console_class():
+    """RichJupyterWidget that ignores the kernel output of agent cells."""
+    global _CONSOLE_CLASS
+    if _CONSOLE_CLASS is None:
+        from qtconsole.rich_jupyter_widget import RichJupyterWidget
+
+        class LightfallConsole(RichJupyterWidget):
+            def _dispatch(self, msg):  # connected to every kernel channel
+                if (msg.get("parent_header") or {}).get("session") == AGENT_SESSION:
+                    return
+                super()._dispatch(msg)
+
+        _CONSOLE_CLASS = LightfallConsole
+    return _CONSOLE_CLASS
+
+
+def _clip(text: str) -> str:
+    lines = text.rstrip("\n").splitlines()
+    clipped = "\n".join(lines[:_AGENT_RECORD_LINES])
+    if len(clipped) > _AGENT_RECORD_CHARS:
+        clipped = clipped[:_AGENT_RECORD_CHARS]
+    if clipped != text.rstrip("\n"):
+        clipped += " …"
+    return clipped
+
+
+def agent_cell_html(code: str, count: int | None, result: Any = None,
+                    stdout: str = "", error: BaseException | None = None) -> str:
+    """The console's record of one agent cell, as a single HTML block."""
+    import html
+
+    def pre(text: str, color: str | None = None) -> str:
+        style = "margin:0; white-space:pre-wrap;" + (f" color:{color};" if color else "")
+        return f'<pre style="{style}">{html.escape(_clip(text))}</pre>'
+
+    n = "" if count is None else f" [{count}]"
+    parts = [f'<pre style="margin:0; color:#8a8a8a;">[agent] In{n}:</pre>',
+             pre(code, "#8a8a8a")]
+    if stdout:
+        parts.append(pre(stdout))
+    if error is not None:
+        parts.append(pre(f"{type(error).__name__}: {error}", "#e06c75"))
+    elif result is not None:
+        try:
+            text = repr(result)
+        except Exception:
+            text = "<unprintable result>"
+        parts.append(pre(f"Out{n}: {text}"))
+    return "".join(parts) + "<br>"
+
 
 def _suppress_provisional_completer_warning() -> None:
     """Stop IPython's provisional-completer guardrail from crashing Tab completion.
@@ -282,7 +344,6 @@ class IPythonPanel(BasePanel):
     def _setup_jupyter_widget(self) -> None:
         """Set up the Jupyter/IPython widget with in-process kernel."""
         from qtconsole.inprocess import QtInProcessKernelManager
-        from qtconsole.rich_jupyter_widget import RichJupyterWidget
 
         # Create kernel manager and start kernel
         self._kernel_manager = QtInProcessKernelManager()
@@ -301,7 +362,7 @@ class IPythonPanel(BasePanel):
         self._kernel_client.start_channels()
 
         # Create the Jupyter widget
-        self._jupyter_widget = RichJupyterWidget()
+        self._jupyter_widget = _console_class()()
         self._jupyter_widget.kernel_manager = self._kernel_manager
         self._jupyter_widget.kernel_client = self._kernel_client
 
@@ -489,6 +550,53 @@ class IPythonPanel(BasePanel):
         kernel = self._kernel_manager.kernel
         kernel.shell.push({name: value})
         logger.debug("Pushed variable to namespace: {}", name)
+
+    def run_agent_cell(self, code: str, capture_output: bool = True):
+        """Run an agent's code in the shell without touching the console's input.
+
+        Returns ``(ExecutionResult, stdout, stderr)``; the streams are empty
+        unless captured. The kernel's own output for the cell is tagged with
+        AGENT_SESSION (so the console drops it) and a compact record is shown
+        above the prompt instead. Main thread only.
+        """
+        import io
+        from contextlib import nullcontext, redirect_stderr, redirect_stdout
+
+        from jupyter_client.session import Session
+
+        kernel = self._kernel_manager.kernel
+        shell = kernel.shell
+        parent = Session(session=AGENT_SESSION, username="agent").msg(
+            "execute_request", {"code": code})
+        saved_parent = kernel.get_parent("shell")
+        saved_ident = getattr(kernel, "_shell_parent_ident", None)
+        saved_ident = saved_ident.get() if saved_ident is not None else []
+        out, err = io.StringIO(), io.StringIO()
+        count = shell.execution_count
+        kernel.set_parent([], parent, "shell")
+        try:
+            with (redirect_stdout(out) if capture_output else nullcontext(),
+                  redirect_stderr(err) if capture_output else nullcontext()):
+                result = shell.run_cell(code, store_history=True)
+        finally:
+            kernel.set_parent(saved_ident, saved_parent, "shell")
+            stdout, stderr = out.getvalue(), err.getvalue()
+        try:
+            self._show_agent_cell(code, count, result, stdout + stderr)
+        except Exception as e:  # never fail the agent's call over the record
+            logger.debug("Could not show agent cell in the console: {}", e)
+        return result, stdout, stderr
+
+    def _show_agent_cell(self, code: str, count: int, result: Any, output: str) -> None:
+        widget = self._jupyter_widget
+        if widget is None:
+            return
+        error = None if result.success else (result.error_in_exec or result.error_before_exec)
+        widget._append_html(
+            agent_cell_html(code, count, result.result, output, error), before_prompt=True)
+        update_prompt = getattr(widget, "_update_prompt", None)
+        if callable(update_prompt):
+            update_prompt(self._kernel_manager.kernel.shell.execution_count)
 
     def _on_clear(self) -> None:
         """Clear the console output."""
