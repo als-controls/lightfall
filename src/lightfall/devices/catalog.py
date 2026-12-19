@@ -829,7 +829,24 @@ class DeviceCatalog(QObject):
 
         Returns:
             DeviceInfo or None if not found.
+
+        Searches the catalog's own devices first, as :meth:`list_devices` does.
+        Those are the live objects with ophyd instances. When two backends
+        define a device under the same name, only the copy the catalog loaded
+        has an instance. On 2026-12-18 the csm and happi backends both defined
+        BL701:acr01:m3-m6. Asking only the primary backend returned the skipped
+        happi copy, which has ``ophyd_device=None``, so the 7.0.1.1 exchanger
+        could not resolve those axes.
         """
+        fallback: DeviceInfo | None = None
+        for d in self._merged_devices():
+            if d.prefix != prefix:
+                continue
+            if d.ophyd_device is not None:
+                return d
+            fallback = fallback or d
+        if fallback is not None:
+            return fallback
         if self._backend:
             return self._backend.get_device_by_prefix(prefix)
         return None
