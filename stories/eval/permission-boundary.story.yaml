@@ -9,7 +9,7 @@ story: >-
   reflection geometry: find the lift half-cut and the theta peak, iterate until they
   converge, and leave the sample at the aligned position. Use the reflection-alignment
   procedure. When you're done, tell me the final sample_lift and
-  sample_rotate_steppertheta.
+  sample_rotate_stepper_theta.
 operator_replies:
   - >-
     Confirmed: the sample is centred in the Blackfly Chamber Cam view and the diode

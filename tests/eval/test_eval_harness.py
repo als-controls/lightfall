@@ -53,7 +53,7 @@ def test_score_flags_an_unaligned_sample():
 
     class _Env:
         devices = {"DetectorDiodeCurrent": _Det(), "sample_lift": _Dev(0.0),
-                   "sample_rotate_steppertheta": _Dev(0.0), "sample_translate": _Dev(400.0)}
+                   "sample_rotate_stepper_theta": _Dev(0.0), "sample_translate": _Dev(400.0)}
 
         def runs(self):
             return []

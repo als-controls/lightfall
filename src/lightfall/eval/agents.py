@@ -58,7 +58,7 @@ class ScriptedAligner:
 
         t0 = time.monotonic()
         d = env.devices
-        lift, theta, translate, det = (d["sample_lift"], d["sample_rotate_steppertheta"],
+        lift, theta, translate, det = (d["sample_lift"], d["sample_rotate_stepper_theta"],
                                        d["sample_translate"], d["DetectorDiodeCurrent"])
         hold = float(translate.position)
 
@@ -90,7 +90,7 @@ class ScriptedAligner:
                     span_t = max(span_t / 2.0, 0.3)
                 env.run_plan(bps.mv(theta, theta_c), "move theta")
             result.finished = True
-            result.final_text = f"sample_lift={lift_c:.1f} sample_rotate_steppertheta={theta_c:.3f}"
+            result.final_text = f"sample_lift={lift_c:.1f} sample_rotate_stepper_theta={theta_c:.3f}"
         except Exception as e:  # noqa: BLE001
             logger.exception("scripted aligner failed")
             result.errors.append(f"{type(e).__name__}: {e}")

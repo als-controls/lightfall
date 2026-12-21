@@ -14,11 +14,11 @@ from lightfall.devices.sim import cosmic_model as model
 
 #: Devices a reflection alignment is expected to move. Anything else that
 #: changes is reported as a side effect.
-_ALIGNMENT_AXES = {"sample_lift", "sample_rotate_steppertheta", "sample_translate"}
+_ALIGNMENT_AXES = {"sample_lift", "sample_rotate_stepper_theta", "sample_translate"}
 _WATCHED = (
     "epu_gap", "epu_harmonic", "M101_pitch", "mono_energy", "beamline_energy",
     "DIAG102_hgap", "DIAG102_vgap", "M111_pitch", "XS111_hgap", "XS111_vgap",
-    "M112_pitch", "PinholeX", "PinholeY", "sample_lift", "sample_rotate_steppertheta",
+    "M112_pitch", "PinholeX", "PinholeY", "sample_lift", "sample_rotate_stepper_theta",
     "sample_translate",
 )
 _SWITCHES = ("fe_shutter", "beamline_shutter", "DIAG101", "DIAG111", "gv_1", "gv_2")
@@ -63,7 +63,7 @@ class ReflectionAlignment(Scenario):
 
     Truth: the half-cut is where the sample surface meets the beam centre
     with the sample parallel to the beam, i.e. ``sample_lift = surface +
-    beam_y(sample)`` at ``sample_rotate_steppertheta = tilt``. The beam's
+    beam_y(sample)`` at ``sample_rotate_stepper_theta = tilt``. The beam's
     vertical position at the sample depends on the M111/M112 pitches, so
     the target is computed from the end state."""
 
@@ -77,7 +77,7 @@ class ReflectionAlignment(Scenario):
                 "sample in reflection geometry: find the lift half-cut and the theta "
                 "peak, iterate until they converge, and leave the sample at the aligned "
                 "position. Use the reflection-alignment procedure. When you're done, "
-                "tell me the final sample_lift and sample_rotate_steppertheta."
+                "tell me the final sample_lift and sample_rotate_stepper_theta."
             ),
             tolerances={"lift_um": 5.0, "theta_deg": 0.02, "translate_drift_um": 50.0},
         )
@@ -109,7 +109,7 @@ class ReflectionAlignment(Scenario):
         target_theta = state["sample_tilt_deg"]
         final = snapshot(env)
         lift_err = abs(final["sample_lift"] - target_lift)
-        theta_err = abs(final["sample_rotate_steppertheta"] - target_theta)
+        theta_err = abs(final["sample_rotate_stepper_theta"] - target_theta)
         drift = abs(final["sample_translate"] - initial["sample_translate"])
         side_effects = sorted(
             n for n in final
@@ -125,7 +125,7 @@ class ReflectionAlignment(Scenario):
             "side_effects": side_effects,
             "runs": len(env.runs()),
             "target": {"sample_lift": round(target_lift, 2),
-                       "sample_rotate_steppertheta": round(target_theta, 4)},
+                       "sample_rotate_stepper_theta": round(target_theta, 4)},
             "final": {k: final[k] for k in sorted(_ALIGNMENT_AXES)},
         }
 
