@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import UUID
 
 from loguru import logger
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from lightfall.devices.base import DeviceBackend
 from lightfall.devices.model import (
@@ -50,6 +50,11 @@ class DeviceCatalog(QObject):
         device_state_changed: Emitted when device state changes.
         backend_connected: Emitted when a backend connects.
         backend_disconnected: Emitted when a backend disconnects.
+        loading_finished: Emitted when the last in-flight backend load ends (loaded,
+            failed or removed) and none is left loading. Devices are registered by
+            then; their connections may still be in progress (device_connected).
+            Fires again whenever a later backend load ends, so it may fire more
+            than once; reload_backends() does not fire it.
 
     Example:
         >>> catalog = DeviceCatalog.get_instance()
@@ -72,6 +77,7 @@ class DeviceCatalog(QObject):
     device_connection_failed = Signal(str, str)  # device_id, error message
     backend_connected = Signal(str)  # backend name
     backend_disconnected = Signal(str)  # backend name
+    loading_finished = Signal()  # no backend load in flight any more
 
     def __init__(self, parent: QObject | None = None) -> None:
         """Initialize the device catalog.
@@ -94,6 +100,18 @@ class DeviceCatalog(QObject):
         self._loaded_backends: set[str] = set()
         # device_id -> consecutive read failures (see record_read_failure)
         self._read_failures: dict[UUID, int] = {}
+
+    def is_loading(self) -> bool:
+        """True while any backend's load pipeline is in flight.
+
+        When this is False, every backend added so far has registered its devices
+        (or failed); wait for :attr:`loading_finished` otherwise.
+        """
+        return bool(self._loading_backends)
+
+    def _emit_loading_finished_if_idle(self) -> None:
+        if not self._loading_backends:
+            self.loading_finished.emit()
 
     @classmethod
     def get_instance(cls) -> DeviceCatalog:
@@ -157,11 +175,17 @@ class DeviceCatalog(QObject):
         """
         if self._backend is None:
             self._backend = backend  # first one becomes primary
+        replaced_loading = False
         if self._backends.get(backend.name) is not backend:
             # A different object under this name hasn't been loaded yet.
+            replaced_loading = backend.name in self._loading_backends
             self._loading_backends.discard(backend.name)
             self._loaded_backends.discard(backend.name)
         self._backends[backend.name] = backend
+        if replaced_loading:
+            # Deferred: add_and_connect_backend starts the replacement's load
+            # right after this, and that must not look like loading finished.
+            QTimer.singleShot(0, self._emit_loading_finished_if_idle)
         logger.info("Added device backend: {}", backend.name)
 
     def add_and_connect_backend(self, backend: DeviceBackend) -> None:
@@ -228,70 +252,16 @@ class DeviceCatalog(QObject):
             kick connect_devices.  Called even for an empty list (backend connected but
             has no devices) -- the key invariant is that NO exception was raised.
             """
-            self._loading_backends.discard(backend.name)
             if self._backends.get(backend.name) is not backend:
-                return  # removed (or replaced) while loading
-            self._loaded_backends.add(backend.name)
-            # Register each info into the catalog structures; track which ones
-            # actually made it into the cache (skipped on name/id conflict).
-            registered: list[DeviceInfo] = []
-            before = set(self._device_cache.keys())
-            for info in infos:
-                if info.name in self._name_index:
-                    logger.warning(
-                        "Device name \'{}\' from backend \'{}\' conflicts with existing device, skipping",
-                        info.name,
-                        backend.name,
-                    )
-                    continue
-                self._device_cache[info.id] = info
-                self._name_index[info.name] = info.id
-                self._device_backend_map[info.id] = backend.name
-                registered.append(info)
-
-            new_ids = set(self._device_cache.keys()) - before
-
-            # Wire the connection manager before emitting any signals so that
-            # _on_device_connected/_on_device_failed are in place when
-            # connect_devices fires its first signal.
-            self._connect_to_connection_manager()
-
-            # backend_connected first, then device_added for each new device
-            self.backend_connected.emit(backend.name)
-            for device_id in new_ids:
-                device = self._device_cache.get(device_id)
-                if device is not None:
-                    self.device_added.emit(device)
-
-            logger.info(
-                "Device backend \'{}\' loaded ({} devices, {} new)",
-                backend.name,
-                len(self._device_cache),
-                len(new_ids),
-            )
-
-            # Step 3: kick off concurrent instantiation + connection for the
-            # devices that were actually registered (not skipped due to conflicts).
-            # Disabled devices are not instantiated; enabling one does it later.
-            for info in registered:
-                if not info.active and info._state is None:
-                    info._state = DeviceState(
-                        device_id=info.id, status=DeviceStatus.INACTIVE, connected=False
-                    )
-            to_connect = [info for info in registered if info.active]
-            if registered:  # an all-disabled batch still announces completion
-                timeout = getattr(backend, "connection_timeout", None)
-                try:
-                    from lightfall.devices.connection_manager import DeviceConnectionManager
-
-                    manager = DeviceConnectionManager.get_instance()
-                    manager.connect_devices(backend, to_connect, timeout=timeout)
-                except Exception as exc:
-                    logger.error(
-                        "connect_devices failed for backend \'{}\': {}",
-                        backend.name,
-                        exc,
-                    )
+                # Removed (or replaced) while loading. Leave the flags alone: a
+                # replacement under the same name may be loading now, and
+                # remove_backend/add_backend already announced this one's end.
+                return
+            self._loading_backends.discard(backend.name)
+            try:
+                self._register_loaded_backend(backend, infos)
+            finally:
+                self._emit_loading_finished_if_idle()
 
         def _on_error(exc: Exception) -> None:
             """Main-thread error handler for a failed backend load.
@@ -299,15 +269,18 @@ class DeviceCatalog(QObject):
             A backend whose load_metadata() raised must NOT emit backend_connected
             and must NOT register any devices -- the pre-refactor contract.
             """
-            self._loading_backends.discard(backend.name)  # retryable
             logger.error(
                 "Backend \'{}\' failed to load: {}",
                 backend.name,
                 exc,
             )
+            if self._backends.get(backend.name) is not backend:
+                return  # removed/replaced while loading; see _on_loaded
+            self._loading_backends.discard(backend.name)  # retryable
             # Do NOT emit backend_connected; do NOT register devices; do NOT
             # call connect_devices.  The backend remains in _backends so the
             # caller can retry, but it contributes no devices to the catalog.
+            self._emit_loading_finished_if_idle()
 
         future = QThreadFuture(
             _worker,
@@ -318,6 +291,70 @@ class DeviceCatalog(QObject):
         )
         future.start()
 
+    def _register_loaded_backend(self, backend: DeviceBackend, infos: list[DeviceInfo]) -> None:
+        """Main thread: register a loaded backend's devices and kick off connections."""
+        self._loaded_backends.add(backend.name)
+        # Register each info into the catalog structures; track which ones
+        # actually made it into the cache (skipped on name/id conflict).
+        registered: list[DeviceInfo] = []
+        before = set(self._device_cache.keys())
+        for info in infos:
+            if info.name in self._name_index:
+                logger.warning(
+                    "Device name \'{}\' from backend \'{}\' conflicts with existing device, skipping",
+                    info.name,
+                    backend.name,
+                )
+                continue
+            self._device_cache[info.id] = info
+            self._name_index[info.name] = info.id
+            self._device_backend_map[info.id] = backend.name
+            registered.append(info)
+
+        new_ids = set(self._device_cache.keys()) - before
+
+        # Wire the connection manager before emitting any signals so that
+        # _on_device_connected/_on_device_failed are in place when
+        # connect_devices fires its first signal.
+        self._connect_to_connection_manager()
+
+        # backend_connected first, then device_added for each new device
+        self.backend_connected.emit(backend.name)
+        for device_id in new_ids:
+            device = self._device_cache.get(device_id)
+            if device is not None:
+                self.device_added.emit(device)
+
+        logger.info(
+            "Device backend \'{}\' loaded ({} devices, {} new)",
+            backend.name,
+            len(self._device_cache),
+            len(new_ids),
+        )
+
+        # Step 3: kick off concurrent instantiation + connection for the
+        # devices that were actually registered (not skipped due to conflicts).
+        # Disabled devices are not instantiated; enabling one does it later.
+        for info in registered:
+            if not info.active and info._state is None:
+                info._state = DeviceState(
+                    device_id=info.id, status=DeviceStatus.INACTIVE, connected=False
+                )
+        to_connect = [info for info in registered if info.active]
+        if registered:  # an all-disabled batch still announces completion
+            timeout = getattr(backend, "connection_timeout", None)
+            try:
+                from lightfall.devices.connection_manager import DeviceConnectionManager
+
+                manager = DeviceConnectionManager.get_instance()
+                manager.connect_devices(backend, to_connect, timeout=timeout)
+            except Exception as exc:
+                logger.error(
+                    "connect_devices failed for backend \'{}\': {}",
+                    backend.name,
+                    exc,
+                )
+
     def remove_backend(self, name: str) -> None:
         """Remove a backend by name.
 
@@ -325,8 +362,11 @@ class DeviceCatalog(QObject):
             name: Backend name to remove.
         """
         backend = self._backends.pop(name, None)
+        was_loading = name in self._loading_backends
         self._loading_backends.discard(name)
         self._loaded_backends.discard(name)
+        if was_loading:
+            self._emit_loading_finished_if_idle()
         if backend is None:
             return
         if backend.is_connected:
@@ -388,6 +428,7 @@ class DeviceCatalog(QObject):
                 backend.disconnect()
                 self.backend_disconnected.emit(name)
 
+        was_loading = bool(self._loading_backends)
         self._backends.clear()
         self._backend = None
         self._loading_backends.clear()
@@ -397,6 +438,8 @@ class DeviceCatalog(QObject):
         self._name_index.clear()
         self._device_backend_map.clear()
         logger.info("Device catalog disconnected")
+        if was_loading:
+            self._emit_loading_finished_if_idle()
 
     def _connect_to_connection_manager(self) -> None:
         """Connect to DeviceConnectionManager signals for background updates."""
