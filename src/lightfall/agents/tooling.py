@@ -140,15 +140,39 @@ def _py_type_schema(py_type: Any) -> dict[str, Any]:
     return {"type": "string"}
 
 
+def _required_marker(hint: Any) -> str | None:
+    """Return ``"Required"`` or ``"NotRequired"`` if ``hint`` carries that marker.
+
+    Looks through ``Annotated[...]`` and ``ReadOnly[...]`` wrappers, as the SDK does.
+    """
+    while True:
+        origin = get_origin(hint)
+        name = getattr(origin, "_name", None)
+        if name in ("Required", "NotRequired"):
+            return str(name)
+        if origin is not Annotated and name != "ReadOnly":
+            return None
+        hint = get_args(hint)[0]
+
+
 def _typeddict_schema(td_class: type) -> dict[str, Any]:
     """Convert a TypedDict class to a JSON Schema dict (SDK parity)."""
     hints = get_type_hints(td_class, include_extras=True)
 
+    # ``__required_keys__`` is computed from the raw class annotations and does not
+    # see Required/NotRequired markers inside string annotations, which is every
+    # annotation in a module with ``from __future__ import annotations``. The
+    # resolved hints do carry them, so let the markers override.
+    required_keys = set(getattr(td_class, "__required_keys__", hints))
     properties: dict[str, Any] = {}
     for field_name, field_type in hints.items():
         properties[field_name] = _py_type_schema(field_type)
+        marker = _required_marker(field_type)
+        if marker == "Required":
+            required_keys.add(field_name)
+        elif marker == "NotRequired":
+            required_keys.discard(field_name)
 
-    required_keys = getattr(td_class, "__required_keys__", set(properties.keys()))
     schema: dict[str, Any] = {
         "type": "object",
         "properties": properties,
