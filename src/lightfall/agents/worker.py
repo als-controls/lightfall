@@ -58,6 +58,14 @@ CANCEL_SETTLE_S = 3.0
 # turn for within this long (stream silent throughout) is given up on, so the
 # UI can't stay busy forever. The CLI normally starts its turn within ~1 s.
 PROMPT_STALL_S = 60.0
+# The whole backend connect. Above the Claude SDK's own 60 s initialize limit
+# and agy's bounded steps (5 s tool-host start, 30 s `agy models`), so it only
+# fires when something hangs that nothing else would end.
+CONNECT_TIMEOUT_S = 90.0
+
+
+class ConnectTimeout(RuntimeError):
+    """The backend did not finish connecting within ``CONNECT_TIMEOUT_S``."""
 
 
 class AgentWorker(QThread):
@@ -174,10 +182,21 @@ class AgentWorker(QThread):
             else:
                 self._loop.run_until_complete(self._process_queries())
 
+        except ConnectTimeout as e:
+            logger.error("AgentWorker: {}", e)
+            self._should_stop = True
+            self._drop_unsent()
+            self._reset_session_state()
+            self.error_occurred.emit(str(e))
+
         except Exception as e:
             import traceback
             error_details = traceback.format_exc()
             logger.error("AgentWorker error: {}", error_details)
+            # Nothing queued will ever be sent: don't leave it looking busy.
+            self._should_stop = True
+            self._drop_unsent()
+            self._reset_session_state()
             self.error_occurred.emit(f"Worker error: {str(e)}\n{error_details}")
 
         finally:
@@ -209,8 +228,18 @@ class AgentWorker(QThread):
             logger.debug("AgentWorker: Stopped")
 
     async def _connect(self) -> None:
-        """Connect the agent backend."""
-        await self.backend.connect()
+        """Connect the agent backend, giving up after ``CONNECT_TIMEOUT_S``.
+
+        One limit for the whole connect, whatever the backend: a hung connect
+        must not leave the worker (and the tab that reuses it) stuck. On
+        timeout the worker stops, so the next send starts a fresh one.
+        """
+        try:
+            await asyncio.wait_for(self.backend.connect(), CONNECT_TIMEOUT_S)
+        except TimeoutError:
+            raise ConnectTimeout(
+                f"The agent did not connect within {CONNECT_TIMEOUT_S:g} s. "
+                f"Send again to retry with a new connection.") from None
 
     async def _process_queries(self) -> None:
         """Process queries from the queue.
@@ -489,17 +518,33 @@ class AgentWorker(QThread):
         """
         Queue a query to be processed.
 
+        A query sent while ``connect()`` is still running waits in the queue and
+        is sent once the connection is up (or dropped by a cancel or a failed
+        connect).
+
         Args:
             prompt: The query to send
         """
-        if self._is_connected:
-            logger.debug("Queuing query: {}...", prompt[:50])
+        if self._should_stop:
+            logger.warning("Cannot send query — the worker is stopping")
+            return
+        logger.debug("Queuing query: {}...", prompt[:50])
+        if self._session_mode:
+            with self._pending_lock:
+                self._pending_prompts += 1
+        self._query_queue.put(prompt)
+
+    def _drop_unsent(self) -> int:
+        """Empty the query queue; returns how many prompts were dropped."""
+        dropped = 0
+        while True:
+            try:
+                self._query_queue.get_nowait()
+            except Empty:
+                return dropped
+            dropped += 1
             if self._session_mode:
-                with self._pending_lock:
-                    self._pending_prompts += 1
-            self._query_queue.put(prompt)
-        else:
-            logger.warning("Cannot send query — not connected!")
+                self._dec_pending()
 
     def cancel_current_query(self) -> bool:
         """
@@ -514,6 +559,17 @@ class AgentWorker(QThread):
         Returns:
             True if a query was being processed and cancel was requested.
         """
+        # Still connecting: nothing has reached the backend, so the queued
+        # prompts are simply dropped. The lock keeps run() from starting to
+        # send them between the check and the drop.
+        with self._connect_lock:
+            if not self._is_connected:
+                if self._drop_unsent() == 0:
+                    return False
+                if self._permission_manager is not None:
+                    self._permission_manager.cancel_all_pending()
+                self.query_cancelled.emit()
+                return True
         if self.is_processing:
             self._cancel_requested = True
             if self._session_mode and self._cancel_at is None:
