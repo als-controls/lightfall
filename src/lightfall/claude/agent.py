@@ -175,6 +175,24 @@ patch_sdk_no_console_window()
 # _on_closing cannot be relied on to stop its sessions.
 _live_agents: "weakref.WeakSet[QtClaudeAgent]" = weakref.WeakSet()
 
+# Workers that did not stop when their agent was stopped. Detached from the
+# agent so deleting it (closing a tab) never destroys a running QThread, which
+# Qt answers with qFatal; dropped here once they finish.
+_abandoned_workers: dict[int, Any] = {}
+
+
+def _abandon_worker(worker: Any) -> None:
+    key = id(worker)
+    if key in _abandoned_workers:
+        return
+    _abandoned_workers[key] = worker
+    set_parent = getattr(worker, "setParent", None)
+    if set_parent is not None:
+        set_parent(None)
+    finished = getattr(worker, "finished", None)
+    if finished is not None:
+        finished.connect(lambda: _abandoned_workers.pop(key, None))
+
 
 def stop_all_agents() -> list[Any]:
     """Signal every live agent's worker to stop, without joining (shutdown path).
@@ -864,6 +882,7 @@ class QtClaudeAgent(QObject):
             self._worker.stop()
             if wait_ms <= 0:
                 logger.debug("Claude worker signalled to stop; not waiting (shutdown path)")
+                _abandon_worker(self._worker)
             elif not self._worker.wait(wait_ms):
                 # Do NOT terminate(): killing a QThread that is executing
                 # Python corrupts the interpreter heap and crashes the whole
@@ -874,6 +893,7 @@ class QtClaudeAgent(QObject):
                     "rather than force-terminating (terminate() would risk "
                     "corrupting the interpreter and crashing the process)."
                 )
+                _abandon_worker(self._worker)
         self._is_connected = False
 
         # Clean up the per-session SDK plugin dir
