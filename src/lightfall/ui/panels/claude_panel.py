@@ -69,6 +69,8 @@ class ReloadBannerWidget(QFrame):
     Shows a message about new plugins and a Reload button.
     """
 
+    dismissed = Signal()  # the user closed it; it deletes itself
+
     def __init__(
         self,
         plugin_names: list[str],
@@ -168,6 +170,7 @@ class ReloadBannerWidget(QFrame):
 
     def _handle_dismiss(self) -> None:
         """Handle dismiss button click."""
+        self.dismissed.emit()
         self.hide()
         self.deleteLater()
 
@@ -618,13 +621,11 @@ class ClaudePanel(BasePanel):
 
         # Show or update reload banner
         if self._reload_banner is None:
-            self._reload_banner = ReloadBannerWidget(
+            self._install_reload_banner(ReloadBannerWidget(
                 plugin_names=[plugin_name],
                 on_reload=self._reload_agent,
                 parent=self,
-            )
-            # Insert at top of layout
-            self._layout.insertWidget(0, self._reload_banner)
+            ))
         else:
             self._reload_banner.add_plugin(plugin_name)
             self._reload_banner.show()
@@ -1208,13 +1209,24 @@ class ClaudePanel(BasePanel):
         if self._reload_banner is not None:
             self._reload_banner.show()
             return
-        self._reload_banner = ReloadBannerWidget(
+        self._install_reload_banner(ReloadBannerWidget(
             plugin_names=[],
             on_reload=self._reload_agent,
             message="⚙ Assistant settings changed — applies after this reply",
             parent=self,
-        )
-        self._layout.insertWidget(0, self._reload_banner)
+        ))
+
+    def _install_reload_banner(self, banner: ReloadBannerWidget) -> None:
+        """Show ``banner`` at the top of the panel and forget it once dismissed,
+        so a later reload or banner never touches the deleted widget."""
+        self._reload_banner = banner
+        banner.dismissed.connect(lambda: self._forget_reload_banner(banner))
+        self._layout.insertWidget(0, banner)
+
+    def _forget_reload_banner(self, banner: ReloadBannerWidget) -> None:
+        if self._reload_banner is banner:
+            self._layout.removeWidget(banner)
+            self._reload_banner = None
 
     def _on_approval_needed(
         self, request_id: str, tool_name: str, tool_input: dict

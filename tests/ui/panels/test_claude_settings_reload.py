@@ -794,3 +794,33 @@ def test_main_and_extra_both_busy_reload_independently(panel, fake_prefs, monkey
     extra.claude_widget.agent.query_completed.emit()
     qtbot.waitUntil(lambda: extra.reloads == 1, timeout=2000)
     assert main_reloads == [1]
+
+
+def _flush_deferred_deletes() -> None:
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.mark.parametrize("make_banner", ["settings", "plugin"])
+def test_dismissed_banner_does_not_break_later_reloads(panel, monkeypatch, make_banner):
+    # Dismissing the banner deletes it; the panel must forget it, or the next
+    # reload (and the next banner) touch a deleted C++ object.
+    monkeypatch.setattr(panel, "_initialize_claude_widget", lambda: None)
+    monkeypatch.setattr(panel, "_reset_cockpit", lambda: None)
+    if make_banner == "settings":
+        panel._show_settings_reload_banner()
+    else:
+        panel._is_agent_ready = True
+        panel._on_plugin_registered("beta_tools")
+    banner = panel._reload_banner
+    assert banner is not None
+
+    banner.dismiss_btn.click()
+    _flush_deferred_deletes()
+
+    assert panel._reload_banner is None
+    panel._reload_agent()  # raised RuntimeError: C++ object already deleted
+    panel._show_settings_reload_banner()
+    assert panel._reload_banner is not None
+    assert panel._layout.indexOf(panel._reload_banner) != -1
