@@ -459,13 +459,14 @@ class QtClaudeAgent(QObject):
         self._permission_manager.grant_changed.connect(self.grant_changed.emit)
         self._recorded_grant = None  # the grant whose approval is in the logbook
         self._permission_manager.grant_changed.connect(self._record_grant)
+        # Expiry also withdraws question cards, which show in every mode.
+        self._permission_manager.permission_expired.connect(
+            self.permission_expired.emit
+        )
         if require_approval:
             # Forward standard permission requests to our signal
             self._permission_manager.permission_requested.connect(
                 self.permission_requested.emit
-            )
-            self._permission_manager.permission_expired.connect(
-                self.permission_expired.emit
             )
 
         # Always-on tool servers, filtered by the spec's lightfall.builtin_tools (None =
@@ -879,6 +880,12 @@ class QtClaudeAgent(QObject):
             self._worker = None
         if self._worker and self._worker.isRunning():
             self._worker.stop()
+            # A tool call queued for this (GUI) thread could never run while we
+            # wait below: withdraw the ones that have not started, with a "not
+            # run" result. One already running finishes normally.
+            from lightfall.utils.main_thread_calls import cancel_pending_calls
+
+            cancel_pending_calls(self._worker, "the session was stopped")
             if wait_ms <= 0:
                 logger.debug("Claude worker signalled to stop; not waiting (shutdown path)")
                 _abandon_worker(self._worker)

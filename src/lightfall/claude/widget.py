@@ -293,6 +293,8 @@ class ClaudeAssistantWidget(QWidget):
     model_override: str | None = None
     effort_override: str | None = None
     bus_pending_changed = Signal(int)      # pending agent-message card count
+    cards_changed = Signal(int)            # open approval/work/question cards
+    card_opened = Signal(str)              # "approval" or "question"
 
     # Snapshotted in __init__ (class defaults cover widgets built without it).
     _backend_info = None
@@ -712,11 +714,13 @@ class ClaudeAssistantWidget(QWidget):
         # user still wants to see clarifying questions; the agent.py
         # mirror of this asymmetry must be kept in sync with this.
         self.agent.question_requested.connect(self._on_question_requested)
+        # Expiry withdraws question cards too, so it is connected in every mode;
+        # ids without a card (permission requests in bypass mode) are ignored.
+        self.agent.permission_expired.connect(self._on_permission_expired)
 
         # Standard permission approval signals only when approvals required.
         if self._require_approval:
             self.agent.permission_requested.connect(self._on_permission_requested)
-            self.agent.permission_expired.connect(self._on_permission_expired)
             # Work proposals (plan-then-approve); absent on older or fake agents.
             for name, slot in (("work_approval_requested", self._on_work_approval_requested),
                                ("grant_changed", self._on_grant_changed)):
@@ -776,6 +780,26 @@ class ClaudeAssistantWidget(QWidget):
             return
 
         self._send_prompt(prompt)
+
+    def send_message(self, text: str) -> Literal["sent", "steered", "queued", "ignored"]:
+        """Send ``text`` from code as if the user had typed it and pressed Enter.
+
+        The input field and staged attachments are left alone: an unsent draft
+        stays where it is and nothing the user staged is swept in. Idle: a turn
+        starts. Busy: the text steers the running turn where the backend allows
+        it, otherwise it waits in the queue until the turn ends.
+        """
+        text = text.strip()
+        if not text:
+            return "ignored"
+        if self._is_busy or self.agent.is_busy():
+            if self._can_steer():
+                self._send_steering(text)
+                return "steered"
+            self._queue_prompt(text)
+            return "queued"
+        self._send_prompt(text)
+        return "sent"
 
     @Slot()
     def _queue_query(self) -> None:
@@ -1247,6 +1271,7 @@ class ClaudeAssistantWidget(QWidget):
             if card is not None:
                 card.deleteLater()
         self._work_cards.clear()
+        self.cards_changed.emit(0)
         self._active_work_card = None
         # Clear any in-progress streaming bubbles
         self._streaming_bubbles.clear()
@@ -1452,19 +1477,36 @@ class ClaudeAssistantWidget(QWidget):
             self.voice_queue.release()
         self._drain_voice_queue()
 
+    def _bus_wait_reason(self) -> str | None:
+        """Why a message from another agent cannot start a turn now, or None.
+
+        It waits for a running turn, for any open permission, work or
+        question card, for prompts the user queued (even paused or held
+        ones: those are the user's and go first), and for a draft in the
+        input box.
+        """
+        if self.agent.is_busy() or self._is_busy:
+            return "agent busy — try again"
+        if (self._pending_permission_widgets or self._pending_question_widgets
+                or getattr(self, "_work_cards", None)):
+            return "waiting for your answer on a card above"
+        queue = self.voice_queue
+        if queue is not None and len(queue):
+            return "your queued messages go first"
+        if self.input_field.toPlainText().strip():
+            return "send or clear your draft first"
+        return None
+
     def _submit_bus_prompt(self, text: str) -> bool:
         """Inject a bus-delivered prompt into the session, as if the user typed it.
 
-        Returns False (without side effects) if a query is already in flight,
-        or if the user has an in-progress draft in the input field (the
-        endpoint re-queues the message and the banner reflects the residue).
+        Returns False (without side effects) when ``_bus_wait_reason`` names a
+        reason to wait; the endpoint keeps the message queued as a card.
         """
         text = text.strip()
         if not text:
             return False
-        if self.agent.is_busy() or self._is_busy:
-            return False
-        if self.input_field.toPlainText().strip():
+        if self._bus_wait_reason() is not None:
             return False
         self._send_prompt(text)
         return True
@@ -1618,7 +1660,7 @@ class ClaudeAssistantWidget(QWidget):
             self._bus_card_widgets.pop(id(entry), None)
             card.deleteLater()
         else:
-            busy_note.setText("agent busy — try again")
+            busy_note.setText(self._bus_wait_reason() or "could not send — try again")
             busy_note.show()
         self.bus_pending_changed.emit(self._bus_card_model.pending_count())
 
@@ -2074,6 +2116,8 @@ class ClaudeAssistantWidget(QWidget):
 
         # Emit signal for external listeners
         self.approval_needed.emit(request_id, tool_name, tool_input)
+        self.card_opened.emit("approval")
+        self._emit_cards_changed()
 
         # Focus the widget for keyboard shortcuts
         widget.setFocus()
@@ -2146,6 +2190,7 @@ class ClaudeAssistantWidget(QWidget):
         # Remove from tracking
         self._pending_tool_names.pop(request_id, None)
         widget = self._pending_permission_widgets.pop(request_id, None)
+        self._emit_cards_changed()
 
         if widget:
             # Remove from layout (will be deleted)
@@ -2206,6 +2251,8 @@ class ClaudeAssistantWidget(QWidget):
         self._append_system_message(
             f"{self.speaker_name} proposes work for one approval: {view.get('title', '')}")
         self.approval_needed.emit(request_id, "lightfall_propose_work", view)
+        self.card_opened.emit("approval")
+        self._emit_cards_changed()
         card.setFocus()
 
     def _on_work_approved(self, request_id: str) -> None:
@@ -2232,6 +2279,7 @@ class ClaudeAssistantWidget(QWidget):
 
     def _remove_work_card(self, request_id: str) -> None:
         card = self._work_cards.pop(request_id, None)
+        self._emit_cards_changed()
         if card is not None:
             self._permission_layout.removeWidget(card)
             card.deleteLater()
@@ -2269,6 +2317,7 @@ class ClaudeAssistantWidget(QWidget):
         for request_id, card in list(self._work_cards.items()):
             if card.state == "approved":
                 del self._work_cards[request_id]
+                self._emit_cards_changed()
                 card.set_grant(grant)
                 self._active_work_card = card
                 self._drain_voice_queue()
@@ -2285,6 +2334,8 @@ class ClaudeAssistantWidget(QWidget):
         self._pending_question_widgets[request_id] = widget
         self._permission_layout.addWidget(widget)
         self._permission_container.show()
+        self.card_opened.emit("question")
+        self._emit_cards_changed()
         widget.setFocus()
 
     @Slot(str, dict)
@@ -2301,12 +2352,22 @@ class ClaudeAssistantWidget(QWidget):
 
     def _cleanup_question_widget(self, request_id: str) -> None:
         widget = self._pending_question_widgets.pop(request_id, None)
+        self._emit_cards_changed()
         if widget is not None:
             self._permission_layout.removeWidget(widget)
             widget.deleteLater()
         # Hide the container only if nothing else is using it.
         if not self._has_docked_cards():
             self._permission_container.hide()
+
+    def open_card_count(self) -> int:
+        """Approval, work and question cards waiting for the user."""
+        return (len(self._pending_permission_widgets)
+                + len(self._pending_question_widgets)
+                + len(getattr(self, "_work_cards", {})))
+
+    def _emit_cards_changed(self) -> None:
+        self.cards_changed.emit(self.open_card_count())
 
     def _format_tool_name(self, name: str) -> str:
         """Format tool name for display (strip MCP prefixes)."""

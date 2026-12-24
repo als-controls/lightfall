@@ -316,6 +316,8 @@ class ClaudePanel(BasePanel):
         self._tabs: QTabWidget | None = None
         self._lightfall_tab: AgentSessionTab | None = None
         self._tab_pending: dict[AgentSessionTab, int] = {}  # tab -> pending count
+        # tab -> open approval/question cards (marked while the tab is hidden)
+        self._tab_cards: dict[AgentSessionTab, int] = {}
 
         super().__init__(parent)
 
@@ -396,6 +398,8 @@ class ClaudePanel(BasePanel):
         tab.bus_pending_changed.connect(
             lambda count, t=tab: self._on_tab_pending_changed(t, count)
         )
+        tab.cards_changed.connect(lambda count, t=tab: self._on_tab_cards_changed(t, count))
+        tab.card_opened.connect(lambda kind, t=tab: self._on_tab_card_opened(t, kind))
         # New session widgets adopt the panel's current thinking/tool-usage
         # visibility (the widget itself defaults to hidden).
         tab.widget_created.connect(self._apply_verbose_state)
@@ -503,6 +507,7 @@ class ClaudePanel(BasePanel):
         self._deferred_polling.discard(tab)
         tab.close_session()
         self._tab_pending.pop(tab, None)
+        self._tab_cards.pop(tab, None)
         self._tabs.removeTab(index)
         tab.deleteLater()
 
@@ -515,7 +520,9 @@ class ClaudePanel(BasePanel):
         if tab is None:
             return
         self._tab_pending[tab] = 0
-        self._refresh_tab_text(tab)
+        # The card mark shows only on hidden tabs: refresh them all.
+        for other in self._session_tabs():
+            self._refresh_tab_text(other)
 
     def _on_tab_pending_changed(self, tab: AgentSessionTab, count: int) -> None:
         """A session's pending agent-message count changed -> badge it, unless
@@ -536,7 +543,34 @@ class ClaudePanel(BasePanel):
             return
         count = self._tab_pending.get(tab, 0)
         text = f"{tab.agent_name} ({count})" if count > 0 else tab.agent_name
+        if self._tab_cards.get(tab, 0) > 0 and self._tabs.currentWidget() is not tab:
+            text += " \u26a0"  # waiting for the user's answer on a card
         self._tabs.setTabText(index, text)
+
+    def _on_tab_cards_changed(self, tab: AgentSessionTab, count: int) -> None:
+        """A session opened or closed an approval/question card."""
+        self._tab_cards[tab] = count
+        self._refresh_tab_text(tab)
+
+    def _on_tab_card_opened(self, tab: AgentSessionTab, kind: str) -> None:
+        """Point the user at a card they may not see. Never answers it.
+
+        The main tab's approvals already get an actionable toast (see
+        ``_on_approval_needed``); everything else gets a plain notice when the
+        tab is hidden or the panel is not on screen.
+        """
+        if tab is self._lightfall_tab and kind == "approval":
+            return
+        if self.isVisible() and self._tabs.currentWidget() is tab:
+            return
+        if kind == "question":
+            title, what = "Question waiting", "has a question for you"
+        else:
+            title, what = "Approval waiting", "is waiting for your approval"
+        ToastManager.get_instance().warning(
+            title, f"{tab.agent_name} {what} (open its tab in the assistant panel)",
+            duration=30000,
+        )
 
     def _on_main_widget_created(self, widget: object) -> None:
         """Wire the panel-scoped extras onto a freshly built main session."""
@@ -1544,13 +1578,8 @@ class ClaudePanel(BasePanel):
         if widget is None:
             return False
 
-        # Set the input field text and trigger send
-        if hasattr(widget, 'input_field'):
-            widget.input_field.setPlainText(message)
-            widget._send_query()
-            return True
-
-        return False
+        # Never through the input field: that would replace the user's draft.
+        return widget.send_message(message) != "ignored"
 
     def _validate_agent_open(self, agent: str) -> tuple[Any, dict[str, Any] | None]:
         """Run the preconditions shared by ``action_open_agent_tab`` and
@@ -1632,8 +1661,7 @@ class ClaudePanel(BasePanel):
         """Submit ``message`` to ``tab`` now, or once its session widget exists."""
         widget = tab.claude_widget
         if widget is not None:
-            widget.input_field.setPlainText(message)
-            widget._send_query()
+            widget.send_message(message)
             return
 
         def _once(w, _text=message):
@@ -1641,8 +1669,7 @@ class ClaudePanel(BasePanel):
                 tab.widget_created.disconnect(_once)
             except (RuntimeError, TypeError):
                 pass
-            w.input_field.setPlainText(_text)
-            w._send_query()
+            w.send_message(_text)
 
         tab.widget_created.connect(_once)
 
@@ -1694,8 +1721,7 @@ class ClaudePanel(BasePanel):
         widget = self._focus_lightfall_session()
         if widget is None:
             return False
-        widget.input_field.setPlainText(text)
-        widget._send_query()  # auto-connects via agent.query_sync
+        widget.send_message(text)  # auto-connects via agent.query_sync
         return True
 
     def action_clear_chat(self) -> bool:

@@ -159,6 +159,8 @@ class AgentSessionTab(QWidget):
     widget_created = Signal(object)
     widget_destroyed = Signal()
     bus_pending_changed = Signal(int)
+    cards_changed = Signal(int)   # open approval/work/question cards
+    card_opened = Signal(str)     # "approval" or "question"
 
     # Set in __init__ (class defaults cover tabs assembled without it).
     voice_queue = None  # VoiceQueue | None
@@ -183,6 +185,8 @@ class AgentSessionTab(QWidget):
         # Conversation of the widget torn down by the rebuild in progress (see
         # reload_agent); decides whether the voice queue carries over.
         self._rebuild_from_session_id: str | None = None
+        # Agent messages queued in the widget a reload is replacing.
+        self._carried_bus_messages: list[tuple[str, str]] = []
         # Voice prompts waiting for this session. Owned by the tab and handed
         # to every widget it builds, so a rebuild that resumes the same
         # conversation keeps them.
@@ -318,15 +322,33 @@ class AgentSessionTab(QWidget):
         # Pending agent-message badge for this tab.
         if hasattr(self.claude_widget, "bus_pending_changed"):
             self.claude_widget.bus_pending_changed.connect(self.bus_pending_changed)
+        # Open cards, so the panel can point at a tab the user is not looking at.
+        if hasattr(self.claude_widget, "cards_changed"):
+            self.claude_widget.cards_changed.connect(self.cards_changed)
+            self.claude_widget.card_opened.connect(self.card_opened)
+        # A rebuilt widget starts with no cards; clear any the old one left marked.
+        self.cards_changed.emit(0)
 
         # Panel-scoped extras (cockpit, sidebar icon, permission toasts) are
         # wired here, before bus registration -- the same order the monolithic
         # panel used.
         self.widget_created.emit(self.claude_widget)
 
+        self._restore_bus_messages(self.claude_widget)
         register_bus_endpoint(self.claude_widget)
 
         logger.info("Claude assistant session initialized: {}", self.agent_name)
+
+    def _restore_bus_messages(self, widget) -> None:
+        """Give a rebuilt widget the agent messages its predecessor still had
+        queued, then report the count so the tab badge matches what is shown."""
+        carried, self._carried_bus_messages = self._carried_bus_messages, []
+        endpoint = getattr(widget, "bus_endpoint", None)
+        if endpoint is None:
+            return
+        if carried:
+            endpoint.restore_pending(carried)
+        self.bus_pending_changed.emit(len(endpoint.pending()))
 
     def _attach_voice_queue(self, widget) -> None:
         """Hand the tab's voice queue to a freshly built ``widget``.
@@ -432,6 +454,14 @@ class AgentSessionTab(QWidget):
         """Setup error UI when Claude is not available."""
         # No widget to carry queued voice prompts into.
         self.discard_voice_queue("assistant unavailable")
+        if self._carried_bus_messages:
+            logger.warning(
+                "Dropped {} queued agent message(s) for {}: assistant unavailable",
+                len(self._carried_bus_messages), self.agent_name,
+            )
+            self._carried_bus_messages = []
+        self.bus_pending_changed.emit(0)
+        self.cards_changed.emit(0)
         self._rebuild_from_session_id = None
         error_label = QLabel(f"Assistant unavailable\n\n{message}")
         error_label.setWordWrap(True)
@@ -509,6 +539,10 @@ class AgentSessionTab(QWidget):
         # The voice queue follows only if the rebuilt widget resumes this
         # conversation (see _attach_voice_queue).
         old_sid = _session_id_of(self.claude_widget)
+        # Agent messages still waiting for Accept/Dismiss were never delivered;
+        # they belong to this tab, not to the widget being replaced.
+        endpoint = getattr(self.claude_widget, "bus_endpoint", None)
+        self._carried_bus_messages = endpoint.pending() if endpoint is not None else []
         self.teardown()
         self._rebuild_from_session_id = old_sid
 
