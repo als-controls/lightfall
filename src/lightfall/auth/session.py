@@ -453,6 +453,19 @@ class SessionManager(QObject):
                 return None
             return minted.secret
 
+    def get_api_key_url(self, service: str) -> str | None:
+        """Return the API root the cached key for ``service`` was minted against.
+
+        None when there is no usable key (absent or expired), the same
+        condition under which :meth:`get_api_key` returns None, so a caller
+        handing out a key can name the server it is valid for.
+        """
+        with self._keys_lock:
+            minted = self._service_keys.get(service)
+            if minted is None or minted.is_expired:
+                return None
+            return self._service_key_urls.get(service)
+
     def get_minted_key(self, service: str) -> MintedKey | None:
         """Return the full cached record (for NATS payload embedding), or None if absent or expired.
 
