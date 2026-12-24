@@ -17,6 +17,7 @@ never reported as not done when it was.
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from contextvars import ContextVar
 from typing import Any
 
@@ -32,13 +33,20 @@ def set_call_owner(owner: Any) -> None:
 
 
 class MainThreadCall:
-    """One queued call. ``claim()`` (main thread) and ``cancel()`` race safely."""
+    """One queued call. ``claim()`` (main thread) and ``cancel()`` race safely.
+
+    ``on_cancel(reason)`` wakes the caller when a stop cancels the call. It is
+    set before the call is registered, so a stop can never cancel a call that
+    has nobody to notify.
+    """
 
     PENDING, RUNNING, CANCELLED = "pending", "running", "cancelled"
 
-    def __init__(self) -> None:
+    def __init__(self, on_cancel: Callable[[str], None] | None = None) -> None:
         self.owner = _owner.get()
         self.state = self.PENDING
+        self.cancel_reason: str | None = None
+        self.on_cancel = on_cancel
         self._state_lock = threading.Lock()
         with _lock:
             _pending.add(self)
@@ -51,12 +59,17 @@ class MainThreadCall:
             self.state = self.RUNNING
             return True
 
-    def cancel(self) -> bool:
-        """Any thread: True if the call had not started and now never will."""
+    def cancel(self, reason: str) -> bool:
+        """Any thread: True if the call had not started and now never will.
+
+        False if it has started (``state == RUNNING``) or was already
+        cancelled (``state == CANCELLED``, with the first ``cancel_reason``).
+        """
         with self._state_lock:
             if self.state != self.PENDING:
                 return False
             self.state = self.CANCELLED
+            self.cancel_reason = reason
         self.forget()
         return True
 
@@ -83,9 +96,8 @@ def cancel_pending_calls(owner: Any, reason: str) -> int:
         mine = [c for c in _pending if c.owner is owner]
     count = 0
     for call in mine:
-        if call.cancel():
-            notify = getattr(call, "on_cancel", None)
-            if notify is not None:
-                notify(reason)
+        if call.cancel(reason):
+            if call.on_cancel is not None:
+                call.on_cancel(reason)
             count += 1
     return count

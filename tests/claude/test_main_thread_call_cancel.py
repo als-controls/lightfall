@@ -151,3 +151,63 @@ def test_stopping_the_agent_mid_tool_call_does_not_freeze(qtbot, monkeypatch):
     QCoreApplication.processEvents()
     assert backend.ran == []  # the queued call never runs afterwards
     ToolRegistry.reset_instance()
+
+
+class _StopOnRegister(set):
+    """Registry that runs ``hook(call)`` the instant a call is registered,
+    standing in for a stop that lands right then (no timing involved)."""
+
+    def __init__(self, hook):
+        super().__init__()
+        self.hook = hook
+
+    def add(self, call):
+        super().add(call)
+        self.hook(call)
+
+    @classmethod
+    def install(cls, monkeypatch, hook):
+        # add() runs under the registry lock; a real stop takes that lock only
+        # after registration, so let the hook re-enter it.
+        monkeypatch.setattr(mtc, "_lock", threading.RLock())
+        monkeypatch.setattr(mtc, "_pending", cls(hook))
+
+
+def test_stop_at_registration_wakes_the_caller(qtbot, monkeypatch):
+    # The call used to be registered before its cancel handler was set: a stop
+    # in between cancelled it with nobody to notify, and the caller sat out
+    # its whole timeout, then was told the call "is still running".
+    owner = object()
+    _StopOnRegister.install(
+        monkeypatch, lambda call: mtc.cancel_pending_calls(owner, "the session was stopped"))
+    ran = []
+    t, out = _call_from_worker(owner, lambda: ran.append(1), timeout=3)
+    t.join(5)
+    assert not t.is_alive()
+    assert "not run" in out["error"] and "the session was stopped" in out["error"]
+    assert "still running" not in out["error"]
+    QCoreApplication.processEvents()
+    assert ran == []
+
+
+def test_timeout_after_a_stop_cancelled_the_call_reports_not_run(qtbot, monkeypatch):
+    # A stop has cancelled the call but its wake-up has not arrived when the
+    # wait times out. The call never ran: it must not be reported as still
+    # running, and nothing may be interrupted.
+    from lightfall.utils import main_thread_interrupt as mti
+
+    owner = object()
+    _StopOnRegister.install(monkeypatch, lambda call: call.cancel("the session was stopped"))
+    interrupts = []
+    monkeypatch.setattr(mti, "interrupt_main_thread",
+                        lambda *a, **k: interrupts.append(a))
+    ran = []
+    t, out = _call_from_worker(owner, lambda: ran.append(1),
+                               timeout=0.2, interrupt_on_timeout=True)
+    t.join(5)
+    assert not t.is_alive()
+    assert "not run" in out["error"] and "the session was stopped" in out["error"]
+    assert "still running" not in out["error"]
+    assert interrupts == []
+    QCoreApplication.processEvents()
+    assert ran == []
