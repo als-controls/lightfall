@@ -199,22 +199,6 @@ class DeviceActionLogger(QObject):
         self._connected_widgets.append(widget)
         logger.debug(f"Connected to control widget: {widget.__class__.__name__}")
 
-    def disconnect_from_control_widget(self, widget: BaseControlWidget) -> None:
-        """Disconnect from a control widget's signals.
-
-        Args:
-            widget: The control widget to disconnect from.
-        """
-        if widget not in self._connected_widgets:
-            return
-
-        try:
-            widget.motion_started.disconnect(self._on_motion_started)
-            widget.motion_finished.disconnect(self._on_motion_finished)
-        except RuntimeError:
-            pass  # Already disconnected
-        self._connected_widgets.remove(widget)
-
     def record_action(
         self,
         device_name: str,
@@ -378,48 +362,6 @@ class DeviceActionLogger(QObject):
         if change:
             return f"**{action.device_name}** {action.action_type}: {change}"
         return f"**{action.device_name}** {action.action_type}"
-
-    def format_group_markdown(self, group: ActionGroup) -> str:
-        """Format an action group as protected markdown.
-
-        For single actions, the content is always expanded.
-        For multiple actions, a clickable link is shown that opens a dialog.
-
-        Args:
-            group: The action group to format.
-
-        Returns:
-            Protected markdown string for the group.
-        """
-        if group.count == 0:
-            return ""
-
-        region_id = f"action-{group.id}"
-        start_ts = group.start_time.isoformat() if group.start_time else ""
-        end_ts = group.end_time.isoformat() if group.end_time else ""
-
-        # Build content based on action count
-        if group.count == 1:
-            # Single action - always expanded, simple format
-            action = group.actions[0]
-            time_str = action.timestamp.strftime("%H:%M:%S")
-            action_text = self.format_action_markdown(action)
-            content = f"**[Device Action]** {time_str} - {action_text}"
-        else:
-            # Multiple actions - clickable link using markdown link syntax
-            # The link uses a custom URL scheme that Qt's anchorClicked signal will handle
-            time_range = group.time_range_str()
-            link_text = f"Device Actions ({group.count} actions, {time_range})"
-            content = f"[{link_text}](ncs://action/{group.id})"
-
-        # Use compact single-line format to avoid paragraph breaks inside the protected region
-        metadata = f"<!-- ACTION_GROUP:count={group.count}:start={start_ts}:end={end_ts}:collapsed={'true' if group.collapsed else 'false'} -->"
-        return (
-            f"<!-- PROTECTED:{region_id} -->"
-            f"{metadata}"
-            f"{content}"
-            f"<!-- /PROTECTED:{region_id} -->"
-        )
 
     @property
     def current_group(self) -> ActionGroup | None:
