@@ -658,11 +658,12 @@ class ClaudePanel(BasePanel):
         self._is_agent_ready = tab.is_agent_ready
         self._error_message = tab.error_message
 
-    def _reload_agent(self) -> None:
+    def _reload_agent(self, keep_conversation: bool = False) -> None:
         """Reload the main Claude agent with new tools.
 
         This stops the current agent and re-initializes with all
-        currently registered tools.
+        currently registered tools. With ``keep_conversation`` the rebuilt
+        agent resumes the current conversation even when auto-restore is off.
         """
         logger.info("Reloading Claude agent with new tools")
         self._deferred_reload.discard(None)
@@ -686,7 +687,10 @@ class ClaudePanel(BasePanel):
             self._is_agent_ready = False
             self._initialize_claude_widget()
             return
-        tab.reload_agent()
+        if keep_conversation:
+            tab.reload_keeping_conversation()
+        else:
+            tab.reload_agent()
         self._sync_main_session_state()
 
     def _wire_main_widget(self, claude_widget) -> None:
@@ -957,8 +961,8 @@ class ClaudePanel(BasePanel):
             return
         reply = QMessageBox.question(
             self, "Change effort",
-            "Changing reasoning effort restarts the conversation "
-            "(a fresh session). Continue?",
+            "Changing reasoning effort restarts the assistant with the new "
+            "setting. The conversation is kept. Continue?",
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -966,7 +970,7 @@ class ClaudePanel(BasePanel):
         # _reload_agent() rebuilds the agent and refreshes _active_agent_config,
         # so the debounced subscription sees no further change and won't reload
         # a second time. Effort is read at construction.
-        self._reload_agent()
+        self._reload_agent(keep_conversation=True)
 
     def _pick_tab_effort(self, tab, widget, info, level: str) -> None:
         """Effort pick on a secondary tab: kept on the tab, never the global pref."""
@@ -982,15 +986,15 @@ class ClaudePanel(BasePanel):
             return
         reply = QMessageBox.question(
             self, "Change effort",
-            "Changing reasoning effort restarts this tab's conversation "
-            "(a fresh session). Continue?",
+            "Changing reasoning effort restarts this tab's assistant with the "
+            "new setting. The conversation is kept. Continue?",
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
         # Effort is read at construction: rebuild just this tab, which builds
         # its agent with the tab's own level.
         tab.set_effort_level(level)
-        tab.reload_agent()
+        tab.reload_keeping_conversation()
 
     # --- Claude-settings hot-reload ------------------------------------------
 

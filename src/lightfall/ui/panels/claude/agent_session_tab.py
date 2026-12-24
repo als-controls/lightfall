@@ -568,6 +568,18 @@ class AgentSessionTab(QWidget):
         except Exception:  # noqa: BLE001
             return False
 
+    def reload_keeping_conversation(self) -> None:
+        """Rebuild the agent (e.g. for a new effort level) in the same conversation.
+
+        Resumes the current session whether or not auto-restore is on; with no
+        conversation yet this is a plain :meth:`reload_agent`.
+        """
+        session_id = _session_id_of(self.claude_widget)
+        if session_id:
+            self.restore_session(session_id)
+        else:
+            self.reload_agent()
+
     def restore_session(self, session_id: str) -> None:
         """Rebuild the agent resuming ``session_id`` and repaint its chat."""
         self._pending_resume_session_id = session_id

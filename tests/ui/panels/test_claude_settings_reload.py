@@ -514,12 +514,13 @@ def test_pick_effort_on_claude_asks_and_rebuilds(panel, fake_prefs, monkeypatch,
         QMessageBox.StandardButton.Yes if answer else QMessageBox.StandardButton.No))
     panel._claude_widget = _idle_widget()
     calls = []
-    monkeypatch.setattr(panel, "_reload_agent", lambda: calls.append("reload"))
+    monkeypatch.setattr(panel, "_reload_agent", lambda **k: calls.append(("reload", k)))
 
     panel._on_pick_effort("low")
 
     assert len(asked) == 1
-    assert calls == (["reload"] if expect_reload else [])
+    assert "conversation is kept" in asked[0][2]
+    assert calls == ([("reload", {"keep_conversation": True})] if expect_reload else [])
     assert fake_prefs.values.get("claude_effort") == ("low" if expect_reload else None)
     panel._claude_widget.agent.set_effort.assert_not_called()
 
@@ -591,6 +592,10 @@ class _Tab:
     def reload_agent(self):
         self.reloads += 1
 
+    def reload_keeping_conversation(self):
+        self.reloads += 1
+        self.kept = getattr(self, "kept", 0) + 1
+
     # Panel teardown (closeEvent) closes every tab in _session_tabs().
     def discard_voice_queue(self, reason):
         return 0
@@ -636,8 +641,9 @@ def test_main_tab_model_pick_still_sets_the_preference(panel, fake_prefs, monkey
 def test_secondary_tab_effort_pick_reloads_that_tab_only(panel, fake_prefs, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
+    asked = []
     monkeypatch.setattr(QMessageBox, "question",
-                        lambda *a, **k: QMessageBox.StandardButton.Yes)
+                        lambda *a, **k: asked.append(a) or QMessageBox.StandardButton.Yes)
     secondary, sec_tab, _, main_tab = _two_tabs(panel, monkeypatch)
     main_reload = []
     monkeypatch.setattr(panel, "_reload_agent", lambda: main_reload.append(1))
@@ -646,6 +652,8 @@ def test_secondary_tab_effort_pick_reloads_that_tab_only(panel, fake_prefs, monk
 
     assert sec_tab.effort_level == "low"
     assert sec_tab.reloads == 1          # the emitting tab rebuilt
+    assert sec_tab.kept == 1             # ...in the same conversation
+    assert "conversation is kept" in asked[0][2]
     assert main_reload == []             # the main conversation left alone
     assert "claude_effort" not in fake_prefs.values
 
