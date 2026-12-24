@@ -109,13 +109,12 @@ def test_programmatic_sends_target_lightfall_tab(panel, monkeypatch):
     class _Widget(QWidget):
         def __init__(self):
             super().__init__()
-            # Real input_field is a QPlainTextEdit: setPlainText, NOT setText.
-            self.input_field = type(
-                "F", (), {"setPlainText": lambda s, t: setattr(s, "text", t)})()
             self.sent = False
+            self.text = None
 
-        def _send_query(self):
-            self.sent = True
+        def send_message(self, text):  # never via the input field (keeps drafts)
+            self.sent, self.text = True, text
+            return "sent"
 
     panel._open_agent_tab(_spec("saxs"))
     panel._tabs.setCurrentWidget(panel._find_tab("saxs"))
@@ -125,7 +124,7 @@ def test_programmatic_sends_target_lightfall_tab(panel, monkeypatch):
 
     assert panel.submit_external_prompt("hello") is True
     assert widget.sent is True
-    assert widget.input_field.text == "hello"
+    assert widget.text == "hello"
     # ... and the lightfall tab was brought to the front.
     assert panel._tabs.currentWidget() is panel._lightfall_tab
 
@@ -135,7 +134,7 @@ def test_programmatic_sends_target_lightfall_tab(panel, monkeypatch):
     panel._tabs.setCurrentWidget(panel._find_tab("saxs"))
     assert panel.action_send_message("from logbook") is True
     assert widget.sent is True
-    assert widget.input_field.text == "from logbook"
+    assert widget.text == "from logbook"
     assert panel._tabs.currentWidget() is panel._lightfall_tab
 
 
@@ -194,14 +193,18 @@ def test_action_open_agent_tab_message_delivered_on_widget_created(panel, monkey
 
     tab = panel._find_tab("saxs")
     fake = type("W", (), {})()
-    fake.input_field = type(
-        "F", (), {"setPlainText": lambda s, t: setattr(s, "text", t)})()
     fake.sent = False
-    fake._send_query = lambda f=fake: setattr(f, "sent", True)
+    fake.text = None
+
+    def _send_message(text, f=fake):
+        f.sent, f.text = True, text
+        return "sent"
+
+    fake.send_message = _send_message
 
     tab.widget_created.emit(fake)
     assert fake.sent is True
-    assert fake.input_field.text == "start the fit"
+    assert fake.text == "start the fit"
 
     # One-shot: a second emission must not resend.
     fake.sent = False

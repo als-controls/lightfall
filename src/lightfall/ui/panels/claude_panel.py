@@ -1544,13 +1544,8 @@ class ClaudePanel(BasePanel):
         if widget is None:
             return False
 
-        # Set the input field text and trigger send
-        if hasattr(widget, 'input_field'):
-            widget.input_field.setPlainText(message)
-            widget._send_query()
-            return True
-
-        return False
+        # Never through the input field: that would replace the user's draft.
+        return widget.send_message(message) != "ignored"
 
     def _validate_agent_open(self, agent: str) -> tuple[Any, dict[str, Any] | None]:
         """Run the preconditions shared by ``action_open_agent_tab`` and
@@ -1632,8 +1627,7 @@ class ClaudePanel(BasePanel):
         """Submit ``message`` to ``tab`` now, or once its session widget exists."""
         widget = tab.claude_widget
         if widget is not None:
-            widget.input_field.setPlainText(message)
-            widget._send_query()
+            widget.send_message(message)
             return
 
         def _once(w, _text=message):
@@ -1641,8 +1635,7 @@ class ClaudePanel(BasePanel):
                 tab.widget_created.disconnect(_once)
             except (RuntimeError, TypeError):
                 pass
-            w.input_field.setPlainText(_text)
-            w._send_query()
+            w.send_message(_text)
 
         tab.widget_created.connect(_once)
 
@@ -1694,8 +1687,7 @@ class ClaudePanel(BasePanel):
         widget = self._focus_lightfall_session()
         if widget is None:
             return False
-        widget.input_field.setPlainText(text)
-        widget._send_query()  # auto-connects via agent.query_sync
+        widget.send_message(text)  # auto-connects via agent.query_sync
         return True
 
     def action_clear_chat(self) -> bool:

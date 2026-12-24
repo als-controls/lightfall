@@ -777,6 +777,26 @@ class ClaudeAssistantWidget(QWidget):
 
         self._send_prompt(prompt)
 
+    def send_message(self, text: str) -> Literal["sent", "steered", "queued", "ignored"]:
+        """Send ``text`` from code as if the user had typed it and pressed Enter.
+
+        The input field and staged attachments are left alone: an unsent draft
+        stays where it is and nothing the user staged is swept in. Idle: a turn
+        starts. Busy: the text steers the running turn where the backend allows
+        it, otherwise it waits in the queue until the turn ends.
+        """
+        text = text.strip()
+        if not text:
+            return "ignored"
+        if self._is_busy or self.agent.is_busy():
+            if self._can_steer():
+                self._send_steering(text)
+                return "steered"
+            self._queue_prompt(text)
+            return "queued"
+        self._send_prompt(text)
+        return "sent"
+
     @Slot()
     def _queue_query(self) -> None:
         """Ctrl+Enter: hold the typed text until the running turn ends."""
