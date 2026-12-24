@@ -6,11 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QComboBox, QLabel, QMessageBox, QPushButton, QWidget
 
 from lightfall.ui.preferences.dialog import PreferencesDialog
-from lightfall.ui.preferences.form.editors import FieldEditor
+from lightfall.ui.preferences.form.editors import FieldEditor, muted_color
 from lightfall.ui.preferences.form.header import (
     APPROVAL_SCOPE_TEXT,
     CUSTOM_TEXT,
@@ -286,6 +285,8 @@ def header(dialog) -> ScopeHeader:
 
 
 def form_of(dialog, name) -> SettingsForm:
+    if not any(f._plugin.name == name for f in dialog.findChildren(SettingsForm)):
+        dialog.select_page(name)  # a page's form is built on its first visit
     return next(f for f in dialog.findChildren(SettingsForm) if f._plugin.name == name)
 
 
@@ -388,7 +389,7 @@ def test_switching_page_keeps_scope(qtbot, env):
 def test_page_without_fields_is_dimmed_and_offers_scopes(qtbot, env):
     dialog = make_dialog(qtbot, env)
     item = dialog._sidebar.item(page_index(dialog, "console"))
-    placeholder = dialog.palette().color(QPalette.ColorRole.PlaceholderText)
+    placeholder = muted_color(dialog)  # what the dialog dims with (theme or palette)
     assert item.foreground().color() == placeholder
     main_item = dialog._sidebar.item(page_index(dialog, "main"))
     assert main_item.foreground().color() != placeholder or main_item.data(Qt.ItemDataRole.ForegroundRole) is None

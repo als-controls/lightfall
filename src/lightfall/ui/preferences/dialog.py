@@ -3,7 +3,7 @@
 Provides a plugin-driven dialog for viewing and editing user preferences.
 Settings plugins are discovered from the PluginRegistry and rendered
 dynamically. Form pages (``plugin.is_form_page()``) are generated from their
-schema and edited at the scope chosen in the header; custom pages
+schema when first shown and edited at the scope chosen in the header; custom pages
 (``scope_aware = False`` plus ``create_widget``) build their own widget and apply
 changes immediately. A plugin that is neither (still on the removed hand-built
 API) gets a placeholder page.
@@ -35,7 +35,12 @@ from lightfall.scopes.keys import client_registry, is_secret_key
 from lightfall.ui.preferences.form.editors import muted_color
 from lightfall.ui.preferences.form.header import ScopeHeader
 from lightfall.ui.preferences.form.model import FormModel
-from lightfall.ui.preferences.form.schema import SettingField, field_label, section_fields
+from lightfall.ui.preferences.form.schema import (
+    SettingField,
+    field_label,
+    fields_at,
+    section_fields,
+)
 from lightfall.ui.preferences.form.view import SettingsForm
 from lightfall.utils.logging import logger
 
@@ -59,14 +64,27 @@ def _is_custom_page(plugin: Any) -> bool:
 
 
 class _FormPage(QWidget):
-    """A form page's stack content: the form, or a note when nothing applies at the scope."""
+    """A form page's stack content: its form, or a note when nothing applies at the scope.
 
-    def __init__(self, form: SettingsForm, parent: QWidget | None = None) -> None:
+    The dialog has one of these per form page from the start, so the sidebar, the stack
+    and the scope header know every page. The form itself (the expensive part: a few
+    hundred styled widgets per page) is built on the page's first visit.
+    """
+
+    def __init__(
+        self,
+        plugin: SettingsPlugin,
+        prefs: Any,
+        build: Callable[[], SettingsForm],
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
-        self.form = form
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(form)
+        self._plugin = plugin
+        self._prefs = prefs
+        self._build = build
+        self.form: SettingsForm | None = None
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
         self._empty = QWidget(self)
         empty_layout = QVBoxLayout(self._empty)
         empty_layout.addStretch(1)
@@ -79,21 +97,36 @@ class _FormPage(QWidget):
         self._buttons.addStretch(1)
         empty_layout.addLayout(self._buttons)
         empty_layout.addStretch(1)
-        layout.addWidget(self._empty)
+        self._layout.addWidget(self._empty)
         self._empty.hide()
+
+    def ensure_built(self) -> SettingsForm:
+        """Build the form on the first visit; later visits reuse it."""
+        if self.form is None:
+            self.form = self._build()
+            self._layout.insertWidget(0, self.form)
+        return self.form
+
+    def has_fields(self, scope: str) -> bool:
+        """Whether any field may be set at ``scope``; answered from the schema, form or not."""
+        return bool(fields_at(self._plugin.sections(), scope, self._prefs.allowed_at))
 
     def show_form(self) -> None:
         self._empty.hide()
-        self.form.show()
+        if self.form is not None:
+            self.form.show()
 
     def show_empty(self, label: str, offers: list[tuple[str, Callable[[], None]]]) -> None:
         """Show the 'nothing here' note with one button per scope where the page has fields."""
-        self.form.hide()
+        if self.form is not None:
+            self.form.hide()
         self._message.setText(f"Nothing on this page can be set at {label}.")
         while self._buttons.count() > 2:  # keep the two centring stretches
-            item = self._buttons.takeAt(1)
-            if item.widget() is not None:
-                item.widget().deleteLater()
+            button = self._buttons.takeAt(1).widget()
+            if button is not None:
+                button.hide()
+                button.setParent(None)  # gone from the page now; deletion is deferred
+                button.deleteLater()
         for text, slot in offers:
             button = QPushButton(text, self._empty)
             button.clicked.connect(slot)
@@ -173,10 +206,6 @@ class PreferencesDialog(QDialog):
         awaiting_changed = getattr(self._prefs, "awaiting_approval_changed", None)
         if awaiting_changed is not None:
             awaiting_changed.connect(self._on_awaiting_changed)
-
-        # Navigate to initial page if specified
-        if initial_page:
-            self.select_page(initial_page)
 
     def _setup_ui(self) -> None:
         """Setup the dialog UI with sidebar navigation."""
@@ -297,16 +326,16 @@ class PreferencesDialog(QDialog):
 
         self._refresh_pages()
 
-        # Select first item
+        # Show the requested page, else the first one; selecting it builds its form.
         if self._sidebar.count() > 0:
-            self._sidebar.setCurrentRow(0)
+            row = 0
+            if self._initial_page in self._page_names:
+                row = self._page_names.index(self._initial_page)
+            self._sidebar.setCurrentRow(row)
 
     def _build_form_page(self, plugin: SettingsPlugin) -> _FormPage:
-        form = SettingsForm(plugin, self._model, self._prefs)
-        form.edited.connect(self._on_form_edited)
-        form.edited.connect(lambda: self._preview(plugin, form))
-        form.show_scope(self._scope)
-        page = _FormPage(form)
+        """Register the page's keys now; its form is built when the page is first shown."""
+        page = _FormPage(plugin, self._prefs, lambda: self._make_form(plugin))
         self._form_pages[plugin.name] = page
         for section in plugin.sections():
             for field in section_fields(section):
@@ -315,16 +344,29 @@ class PreferencesDialog(QDialog):
                     self._fields[key] = field
         return page
 
+    def _make_form(self, plugin: SettingsPlugin) -> SettingsForm:
+        """Build a page's form at the current scope (on the page's first visit)."""
+        form = SettingsForm(plugin, self._model, self._prefs)
+        form.edited.connect(self._on_form_edited)
+        form.edited.connect(lambda: self._preview(plugin, form))
+        form.show_scope(self._scope)
+        return form
+
+    def _built_forms(self) -> list[SettingsForm]:
+        """Forms of the pages visited so far; unvisited pages have nothing to update."""
+        return [page.form for page in self._form_pages.values() if page.form is not None]
+
     # Live updates -----------------------------------------------------------
     def _subscribe(self) -> None:
         subscribe = getattr(self._prefs, "subscribe", None)
         if subscribe is None:
             return
         for key, name in self._key_owner.items():
-            form = self._form_pages[name].form
 
-            def slot(_value: Any, form: SettingsForm = form) -> None:
-                form.refresh_from_store()
+            def slot(_value: Any, name: str = name) -> None:
+                form = self._form_pages[name].form
+                if form is not None:  # an unvisited page reads the store when built
+                    form.refresh_from_store()
 
             subscribe(key, slot)
             self._subscriptions.append((key, slot))
@@ -339,8 +381,9 @@ class PreferencesDialog(QDialog):
     def _on_awaiting_changed(self, key: str) -> None:
         """A save waiting for key approval was queued, sent or dropped: update its row."""
         name = self._key_owner.get(key)
-        if name is not None:
-            self._form_pages[name].form.refresh_from_store()
+        form = self._form_pages[name].form if name is not None else None
+        if form is not None:
+            form.refresh_from_store()
 
     def _on_scopes_changed(self, _info: Any = None) -> None:
         choices = self._prefs.scope_choices()
@@ -351,8 +394,8 @@ class PreferencesDialog(QDialog):
         self._scope = selected
         # Rebuild even at the same scope: which fields show and which are editable
         # may have changed. Dirty edits live in the model and survive.
-        for page in self._form_pages.values():
-            page.form.show_scope(selected)
+        for form in self._built_forms():
+            form.show_scope(selected)
         self._refresh_pages()
         self._refresh_header_approval()
 
@@ -376,8 +419,8 @@ class PreferencesDialog(QDialog):
             return
         self._scope = scope
         self._header.set_selected(scope)
-        for page in self._form_pages.values():
-            page.form.show_scope(scope)
+        for form in self._built_forms():
+            form.show_scope(scope)
         self._refresh_pages()
         self._refresh_header_approval()
 
@@ -388,24 +431,27 @@ class PreferencesDialog(QDialog):
     def _refresh_pages(self) -> None:
         """Dim form pages with nothing at the scope and show their 'nothing here' note."""
         choices = self._prefs.scope_choices()
-        dim = muted_color(self)
-        label = self._scope_label(self._scope)
         for row, name in enumerate(self._page_names):
-            page = self._form_pages.get(name)
-            if page is None:
-                continue
-            item = self._sidebar.item(row)
-            if page.form.has_fields(self._scope):
-                item.setData(Qt.ItemDataRole.ForegroundRole, None)
-                page.show_form()
-                continue
-            item.setForeground(dim)
-            offers = [
-                (c.label, lambda _checked=False, s=c.scope: self.select_scope(s))
-                for c in choices
-                if c.scope != self._scope and page.form.has_fields(c.scope)
-            ]
-            page.show_empty(label, offers)
+            if name in self._form_pages:
+                self._refresh_page(row, choices)
+
+    def _refresh_page(self, row: int, choices: list[Any] | None = None) -> None:
+        """Show the form or the 'nothing here' note of the form page at ``row``."""
+        page = self._form_pages[self._page_names[row]]
+        item = self._sidebar.item(row)
+        if page.has_fields(self._scope):
+            item.setData(Qt.ItemDataRole.ForegroundRole, None)
+            page.show_form()
+            return
+        if choices is None:
+            choices = self._prefs.scope_choices()
+        item.setForeground(muted_color(self))
+        offers = [
+            (c.label, lambda _checked=False, s=c.scope: self.select_scope(s))
+            for c in choices
+            if c.scope != self._scope and page.has_fields(c.scope)
+        ]
+        page.show_empty(self._scope_label(self._scope), offers)
 
     def _on_form_edited(self) -> None:
         self._header.set_dirty_scopes(self._model.dirty_scopes())
@@ -425,6 +471,8 @@ class PreferencesDialog(QDialog):
     def _invalid_labels(self) -> list[str]:
         labels: list[str] = []
         for name, page in self._form_pages.items():
+            if page.form is None:
+                continue  # never shown, so nothing was typed into it
             for key in page.form.invalid_fields(self._scope):
                 labels.append(f"{self._plugins[name].display_name}: {self._label(key)}")
         return labels
@@ -441,7 +489,12 @@ class PreferencesDialog(QDialog):
         """
         self._stack.setCurrentIndex(row)
         if 0 <= row < len(self._page_names):
-            plugin = self._plugins[self._page_names[row]]
+            name = self._page_names[row]
+            page = self._form_pages.get(name)
+            if page is not None and page.form is None:
+                page.ensure_built()  # first visit: build the rows at the current scope
+                self._refresh_page(row)
+            plugin = self._plugins[name]
             aware = _is_form_page(plugin) and getattr(plugin, "scope_aware", True)
             self._header.set_page_scope_aware(bool(aware), custom=_is_custom_page(plugin))
         self._refresh_header_approval()
@@ -450,8 +503,8 @@ class PreferencesDialog(QDialog):
         """The header notes approval when every field of the current page needs it at the scope."""
         row = self._stack.currentIndex()
         name = self._page_names[row] if 0 <= row < len(self._page_names) else None
-        page = self._form_pages.get(name) if name is not None else None
-        self._header.set_approval_for_all(page is not None and page.form.approval_for_all())
+        form = self._form_pages[name].form if name in self._form_pages else None
+        self._header.set_approval_for_all(form is not None and form.approval_for_all())
 
     def select_page(self, plugin_name: str) -> bool:
         """Select a settings page by plugin name.
@@ -622,8 +675,8 @@ class PreferencesDialog(QDialog):
         written, ok = self._write_ops()
         self._after_save(written)
         self._header.set_dirty_scopes(self._model.dirty_scopes())
-        for page in self._form_pages.values():
-            page.form.refresh_from_store()
+        for form in self._built_forms():
+            form.refresh_from_store()
         if not ok:
             return False
 

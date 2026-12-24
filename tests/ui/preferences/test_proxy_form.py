@@ -97,6 +97,8 @@ def _dialog(qtbot):
 
 
 def _form(dialog, name) -> SettingsForm:
+    if not any(f._plugin.name == name for f in dialog.findChildren(SettingsForm)):
+        dialog.select_page(name)  # a page's form is built on its first visit
     return next(f for f in dialog.findChildren(SettingsForm) if f._plugin.name == name)
 
 
