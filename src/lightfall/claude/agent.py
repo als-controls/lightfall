@@ -725,13 +725,21 @@ class QtClaudeAgent(QObject):
 
     def _ensure_connected(self) -> bool:
         """
-        Ensure the persistent worker is connected.
+        Make sure a persistent worker is running (connected or connecting).
+
+        Never waits for the connection: a prompt sent meanwhile waits in the
+        worker's queue, so Cancel works at once and a second send reuses the
+        same worker. A failed connect is reported once, by the worker.
 
         Returns:
-            True if connected, False otherwise
+            True if a worker is running, False if none could be started (the
+            reason has been emitted as ``error_occurred``).
         """
-        if self._is_connected and self._worker and self._worker.isRunning():
+        worker = self._worker
+        if (worker is not None and worker.isRunning()
+                and getattr(worker, "_should_stop", False) is not True):
             return True
+        self._is_connected = False
 
         # Create and start persistent worker
         if self._agy and self._backend is None:
@@ -790,40 +798,20 @@ class QtClaudeAgent(QObject):
         self._worker.task_progress.connect(self.task_progress)
         self._worker.task_finished.connect(self.task_finished)
 
-        # Track connection result
-        result = {"success": False, "error": None}
+        self._worker.connected.connect(self._on_worker_connected)
 
-        def on_connected():
-            self._is_connected = True
-            result["success"] = True
-
-        def on_error(error):
-            result["error"] = error
-            result["success"] = False
-
-        self._worker.connected.connect(on_connected)
-        self._worker.error_occurred.connect(on_error)
-
-        # Start worker (will connect in background)
+        # Start worker (connects in the background)
         self._worker.start()
+        if not self._worker.isRunning():
+            self.error_occurred.emit(
+                "Failed to start the agent backend" if self._agy
+                else "Failed to start Claude"
+            )
+            return False
+        return True
 
-        # Wait for connection - process Qt events while waiting
-        import time
-
-        from PySide6.QtWidgets import QApplication
-        timeout = 30  # seconds
-        start_time = time.time()
-        while not result["success"] and time.time() - start_time < timeout:
-            QApplication.processEvents()  # Process Qt events including signals
-            time.sleep(0.01)
-            if result.get("success") or not self._worker.isRunning():
-                break
-
-        # If connection failed, emit the detailed error
-        if not result["success"] and result.get("error"):
-            self.error_occurred.emit(result["error"])
-
-        return result["success"]
+    def _on_worker_connected(self) -> None:
+        self._is_connected = True
 
     def query_sync(self, prompt: str) -> None:
         """
@@ -835,12 +823,9 @@ class QtClaudeAgent(QObject):
         Args:
             prompt: The prompt/question to send to Claude
         """
-        # Ensure connected
+        # Start (or reuse) the worker; the prompt waits in its queue until
+        # the connection is up. A failure has already been reported.
         if not self._ensure_connected():
-            self.error_occurred.emit(
-                "Failed to connect to the agent backend" if self._agy
-                else "Failed to connect to Claude"
-            )
             return
 
         # A new message from the user lifts an earlier "stop after this step".
