@@ -16,7 +16,6 @@ Usage:
     # Connection happens automatically when user logs in
 """
 
-from lightfall.services.tiled_auth import KeycloakTiledAuth
 from lightfall.services.tiled_service import (
     TiledAuthMode,
     TiledConfig,
@@ -25,7 +24,6 @@ from lightfall.services.tiled_service import (
 )
 
 __all__ = [
-    "KeycloakTiledAuth",
     "TiledAuthMode",
     "TiledConfig",
     "TiledConnectionState",
