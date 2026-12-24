@@ -535,29 +535,3 @@ class LoginDialog(LFDialog):
         self._login_result = LoginResult.CANCELLED
         self.login_completed.emit(LoginResult.CANCELLED)
         super().reject()
-
-
-def show_login_dialog(
-    parent: QWidget | None = None,
-    force: bool = False,
-    on_expiry: bool = False,
-) -> LoginResult:
-    """Show the login dialog and return the result.
-
-    Convenience function to display the login dialog.
-
-    Args:
-        parent: Parent widget.
-        force: If True, don't allow guest access.
-        on_expiry: If True, show expiry-specific messaging.
-
-    Returns:
-        The login result.
-    """
-    dialog = LoginDialog(
-        parent=parent,
-        allow_guest=not force,
-        show_on_expiry=on_expiry,
-    )
-    dialog.exec()
-    return dialog.login_result

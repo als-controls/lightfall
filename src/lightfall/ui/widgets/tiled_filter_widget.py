@@ -248,33 +248,6 @@ class TiledFilterWidget(QWidget):
         self._plan_combo.blockSignals(False)
         self._plan_names = list(names)
 
-    def set_date_range(
-        self,
-        start: datetime | None = None,
-        end: datetime | None = None,
-    ) -> None:
-        """Set the date range.
-
-        Args:
-            start: Start date or None for default (30 days ago).
-            end: End date or None for default (today).
-        """
-        self._from_date.blockSignals(True)
-        self._to_date.blockSignals(True)
-
-        if start:
-            self._from_date.setDate(start.date())
-        else:
-            self._from_date.setDate(datetime.now().date() - timedelta(days=30))
-
-        if end:
-            self._to_date.setDate(end.date())
-        else:
-            self._to_date.setDate(datetime.now().date())
-
-        self._from_date.blockSignals(False)
-        self._to_date.blockSignals(False)
-
     def set_enabled(self, enabled: bool) -> None:
         """Enable or disable all filter controls.
 

@@ -129,54 +129,6 @@ class PanelRegistry(QObject):
             return True
         return False
 
-    def register_builtin_panels(self) -> int:
-        """Register built-in NCS panels.
-
-        .. deprecated::
-            Built-in panels are now registered via the plugin system
-            (PanelPlugin entries in builtin_manifest). This method is
-            retained for backward compatibility but should not be called
-            directly. Use the plugin system instead.
-
-        Returns:
-            Number of panels registered.
-        """
-        count = 0
-
-        # Import built-in panels
-        from lightfall.ui.panels.bluesky_panel import BlueskyPanel
-        from lightfall.ui.panels.device_panel import DevicePanel
-        from lightfall.ui.panels.documents_panel import DocumentsPanel
-        from lightfall.ui.panels.logbook_panel import LogbookPanel
-
-        builtin_panels = [
-            LogbookPanel,
-            DevicePanel,
-            BlueskyPanel,
-            DocumentsPanel,
-        ]
-
-        # Try to import Claude panel (lightfall.claude)
-        try:
-            from lightfall.ui.panels.claude_panel import ClaudePanel
-            builtin_panels.append(ClaudePanel)
-        except ImportError:
-            logger.debug("Claude panel not available (lightfall.claude not available)")
-
-        for panel_class in builtin_panels:
-            try:
-                self.register(panel_class, replace=True)
-                count += 1
-            except Exception as e:
-                logger.error(
-                    "Failed to register built-in panel {}: {}",
-                    panel_class.__name__,
-                    e,
-                )
-
-        logger.info("Registered {} built-in panels", count)
-        return count
-
     def discover_plugins(self) -> int:
         """Discover and register panel plugins via entry points.
 
@@ -462,28 +414,6 @@ class PanelRegistry(QObject):
             ],
             "active_singletons": list(self._singleton_instances.keys()),
         }
-
-    def get_panel_introspection(self, panel_id: str) -> dict[str, Any] | None:
-        """Get introspection data for a specific panel.
-
-        Args:
-            panel_id: The panel identifier.
-
-        Returns:
-            Panel introspection data or None if not found.
-        """
-        panel_class = self._panel_types.get(panel_id)
-        if panel_class is None:
-            return None
-
-        data = panel_class.get_class_introspection_data()
-
-        # Add instance data if singleton exists
-        instance = self._singleton_instances.get(panel_id)
-        if instance:
-            data["instance"] = instance.get_introspection_data()
-
-        return data
 
     def list_panel_ids(self) -> list[str]:
         """Get list of all registered panel IDs.

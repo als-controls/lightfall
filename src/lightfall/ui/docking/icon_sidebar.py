@@ -538,66 +538,6 @@ class IconStripSidebar(QFrame):
             button.setChecked(active)
             button.blockSignals(False)
 
-    def move_panel_to_section(self, panel_id: str, section: str) -> bool:
-        """Move a panel button to a different section.
-
-        Args:
-            panel_id: Panel identifier.
-            section: Target section ("top" for left-docking, "bottom" for bottom-docking).
-
-        Returns:
-            True if the button was moved.
-        """
-        if panel_id not in self._buttons:
-            return False
-
-        current_section = self._button_sections.get(panel_id)
-        if current_section == section:
-            return False  # Already in correct section
-
-        if self._stretch_index < 0:
-            return False  # No stretch, can't determine sections
-
-        button = self._buttons[panel_id]
-        layout = self.layout()
-
-        # Find current button index
-        current_index = layout.indexOf(button)
-        if current_index < 0:
-            return False
-
-        # Remove button from current position
-        layout.removeWidget(button)
-
-        # Adjust stretch index if button was before it
-        if current_index < self._stretch_index:
-            self._stretch_index -= 1
-
-        # Insert at new position
-        if section == "top":
-            # Insert just before the stretch
-            layout.insertWidget(self._stretch_index, button)
-            # Stretch moves down by 1
-            self._stretch_index += 1
-        else:  # bottom
-            # Append to end
-            layout.addWidget(button)
-
-        self._button_sections[panel_id] = section
-        logger.debug("Moved sidebar button {} to section {}", panel_id, section)
-        return True
-
-    def get_panel_section(self, panel_id: str) -> str | None:
-        """Get the current section of a panel button.
-
-        Args:
-            panel_id: Panel identifier.
-
-        Returns:
-            Section name ("top" or "bottom") or None if not found.
-        """
-        return self._button_sections.get(panel_id)
-
     def ordered_panel_ids(self) -> list[str]:
         """Panel ids in visual order: top section top-to-bottom, then bottom.
 
