@@ -662,7 +662,9 @@ class LFMainWindow(QMainWindow):
         from lightfall.visualization import pg as themed_pg
         from lightfall.visualization.theme import apply_pyqtgraph_theme
 
-        apply_pyqtgraph_theme(is_dark=self._theme_manager.is_dark)
+        apply_pyqtgraph_theme(
+            is_dark=self._theme_manager.is_dark, theme_colors=self._theme_manager.colors
+        )
         themed_pg.retheme_all()
 
     def _set_theme(self, theme: Theme, *, save_preference: bool = True) -> None:

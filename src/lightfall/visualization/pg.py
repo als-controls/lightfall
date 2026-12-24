@@ -32,6 +32,7 @@ from pyqtgraph import *  # noqa: F401,F403  -- re-export full namespace
 from lightfall.visualization.theme import (
     DARK_VIZ_COLORS,
     VisualizationColors,
+    applied_foregrounds,
     colors_from_theme,
 )
 
@@ -145,6 +146,10 @@ def retheme_all(colors: VisualizationColors | None = None) -> None:
     Wire to :attr:`ThemeManager.colors_changed` so live theme switches update
     on-screen plots without needing to recreate widgets. Items that were
     constructed with explicit pens/brushes keep their caller-chosen colors.
+
+    Also refreshes every live pyqtgraph view and axis that still uses the
+    global defaults (see :func:`retheme_views`), which pyqtgraph itself only
+    reads at construction time.
     """
     palette = colors if colors is not None else _current_colors()
     # Snapshot to a list -- _themed_items is weak and may shrink during iteration.
@@ -154,3 +159,50 @@ def retheme_all(colors: VisualizationColors | None = None) -> None:
         except RuntimeError:
             # Underlying C++ object already deleted; weak ref will clear shortly.
             continue
+    retheme_views()
+
+
+def retheme_views() -> None:
+    """Re-read pyqtgraph's global ``background`` / ``foreground`` into live widgets.
+
+    ``GraphicsView`` (PlotWidget, ImageView's view, HistogramLUTWidget) copies
+    the background config option into a brush when constructed, and
+    ``AxisItem`` copies the foreground into its pen (and label color); neither
+    notices a later ``setConfigOption``. Views constructed with an explicit
+    background and axes given their own pen are left alone, matching the
+    themed items above.
+    """
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        return
+    current = _pg.mkColor(_pg.getConfigOption("foreground")).name().lower()
+    stale = applied_foregrounds() - {current}
+    for widget in app.allWidgets():
+        if not isinstance(widget, _pg.GraphicsView):
+            continue
+        try:
+            if getattr(widget, "_background", None) == "default":
+                widget.setBackground("default")
+            scene = widget.scene()
+            if scene is None:
+                continue
+            for item in scene.items():
+                if isinstance(item, _pg.AxisItem):
+                    _retheme_axis(item, stale)
+        except RuntimeError:
+            continue  # C++ side already gone
+
+
+def _retheme_axis(axis: Any, stale_foregrounds: frozenset[str]) -> None:
+    """Re-read the default foreground into an axis that was never given its own pen.
+
+    pyqtgraph bakes the foreground into ``_pen`` at construction, so "default"
+    is recognised as "the pen is a foreground we applied earlier". The no-arg
+    ``setPen()`` re-reads the config option and re-renders the label too.
+    """
+    if axis.pen().color().name().lower() in stale_foregrounds:
+        axis.setPen()
+    else:
+        axis.setStyle()  # keep the caller's pen; just redraw tick text (textPen may be default)

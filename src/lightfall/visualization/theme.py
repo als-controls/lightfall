@@ -126,19 +126,34 @@ def colors_from_theme(theme_colors: ThemeColors, is_dark: bool) -> Visualization
     )
 
 
-def apply_pyqtgraph_theme(is_dark: bool = True) -> None:
+def apply_pyqtgraph_theme(
+    is_dark: bool = True, theme_colors: ThemeColors | None = None
+) -> None:
     """Apply theme to PyQtGraph global settings.
 
-    Call this once at application startup to configure PyQtGraph
-    for the current theme.
+    Called at application startup and again on every theme change (the main
+    window's ``_apply_theme``). Only widgets created afterwards pick these
+    globals up; :func:`lightfall.visualization.pg.retheme_all` refreshes the
+    live ones.
 
     Args:
         is_dark: Whether dark theme is active.
+        theme_colors: The active theme's colors. When given, plot background,
+            axes and grid follow the theme (via :func:`colors_from_theme`);
+            otherwise the built-in dark/light defaults are used.
     """
     try:
         import pyqtgraph as pg
 
-        colors = get_visualization_colors(is_dark)
+        if theme_colors is not None:
+            colors = colors_from_theme(theme_colors, is_dark)
+        else:
+            colors = get_visualization_colors(is_dark)
+
+        # Remember every foreground that live axes may have been built with,
+        # so retheme_views() can tell a defaulted axis pen from a chosen one.
+        _remember_foreground(pg.getConfigOption("foreground"))
+        _remember_foreground(colors.foreground)
 
         # Set default background
         pg.setConfigOption("background", colors.background)
@@ -157,9 +172,31 @@ def apply_pyqtgraph_theme(is_dark: bool = True) -> None:
         # any image panel loads.
         pg.setConfigOption("imageAxisOrder", "row-major")
 
-        logger.debug("Applied PyQtGraph theme (dark={})", is_dark)
+        logger.debug(
+            "Applied PyQtGraph theme (dark={}, background={})", is_dark, colors.background
+        )
     except ImportError:
         logger.warning("PyQtGraph not available for theming")
+
+
+#: Normalized ``#rrggbb`` names of every pyqtgraph foreground ever applied in
+#: this process (including pyqtgraph's own default). An axis whose pen is one
+#: of these was never given a pen by its caller.
+_APPLIED_FOREGROUNDS: set[str] = set()
+
+
+def _remember_foreground(color: Any) -> None:
+    try:
+        from pyqtgraph import mkColor
+
+        _APPLIED_FOREGROUNDS.add(mkColor(color).name().lower())
+    except Exception:  # noqa: BLE001 - unusual color spec; nothing to remember
+        pass
+
+
+def applied_foregrounds() -> frozenset[str]:
+    """Foreground colors applied so far, as lowercase ``#rrggbb`` strings."""
+    return frozenset(_APPLIED_FOREGROUNDS)
 
 
 def get_colormap(name: str = "viridis") -> Any:

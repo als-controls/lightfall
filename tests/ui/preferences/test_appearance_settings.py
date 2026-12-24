@@ -193,3 +193,70 @@ def test_scope_activation_reapplies_islands(qtbot, monkeypatch):
     prefs._islands = True  # scope chain now resolves the user's saved value
     prefs.scopes_changed.emit(object())
     assert ThemeManager.get_instance().islands_mode is True
+
+
+# --- Islands layout: theme default vs saved preference -------------------------
+
+
+@pytest.fixture
+def islands_and_slate():
+    """Islands and Slate registered, as the plugin loader does at startup."""
+    from lightfall.ui.theme import ThemeRegistry
+    from lightfall.ui.theme.builtin import IslandsThemePlugin, SlateThemePlugin
+
+    ThemeRegistry.reset()
+    ThemeManager.reset()
+    registry = ThemeRegistry.get_instance()
+    registry.register(IslandsThemePlugin())
+    registry.register(SlateThemePlugin())
+    yield registry
+    ThemeRegistry.reset()
+    ThemeManager.reset()
+
+
+def _load_with(monkeypatch, theme: str, islands) -> ThemeManager:
+    prefs = _FakePrefs(theme=theme, islands=islands)
+    monkeypatch.setattr(
+        "lightfall.ui.preferences.builtin.PreferencesManager.get_instance",
+        lambda: prefs,
+    )
+    AppearanceSettingsPlugin().on_loaded()
+    return ThemeManager.get_instance()
+
+
+@pytest.mark.parametrize("utils_resolves", [True, False], ids=["utils-resolves", "lightfall-resolves"])
+def test_islands_theme_turns_layout_on_when_nothing_is_saved(
+    qtbot, monkeypatch, islands_and_slate, utils_resolves
+):
+    """No saved islands_mode (None): the Islands theme brings its layout, Slate stays flat."""
+    import lightfall.ui.theme.layout as layout
+
+    if utils_resolves and not layout.UTILS_RESOLVES_THEME_LAYOUT:
+        pytest.skip("installed lightfall-utils cannot resolve the theme default itself")
+    monkeypatch.setattr(layout, "UTILS_RESOLVES_THEME_LAYOUT", utils_resolves)
+
+    assert _load_with(monkeypatch, "islands", None).islands_mode is True
+    ThemeManager.reset()
+    assert _load_with(monkeypatch, "slate", None).islands_mode is False
+
+
+@pytest.mark.parametrize("utils_resolves", [True, False], ids=["utils-resolves", "lightfall-resolves"])
+def test_saved_islands_choice_beats_the_theme_default(
+    qtbot, monkeypatch, islands_and_slate, utils_resolves
+):
+    import lightfall.ui.theme.layout as layout
+
+    if utils_resolves and not layout.UTILS_RESOLVES_THEME_LAYOUT:
+        pytest.skip("installed lightfall-utils cannot resolve the theme default itself")
+    monkeypatch.setattr(layout, "UTILS_RESOLVES_THEME_LAYOUT", utils_resolves)
+
+    assert _load_with(monkeypatch, "islands", False).islands_mode is False
+    ThemeManager.reset()
+    assert _load_with(monkeypatch, "slate", True).islands_mode is True
+
+
+def test_builtin_islands_theme_declares_its_layout():
+    from lightfall.ui.theme.builtin import IslandsThemePlugin, SlateThemePlugin
+
+    assert IslandsThemePlugin().get_theme_definition().islands_layout is True
+    assert getattr(SlateThemePlugin().get_theme_definition(), "islands_layout", None) is None

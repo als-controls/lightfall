@@ -179,3 +179,77 @@ class TestRegistry:
         themed_pg.PlotDataItem([1, 2, 3])  # not bound; collectible
         gc.collect()
         themed_pg.retheme_all(LIGHT_VIZ_COLORS)  # must not raise
+
+
+# ---------------------------------------------------------------------------
+# Live views and axes follow a later setConfigOption via retheme_views()
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def _restore_pg_config():
+    bg, fg = pg.getConfigOption("background"), pg.getConfigOption("foreground")
+    yield
+    pg.setConfigOption("background", bg)
+    pg.setConfigOption("foreground", fg)
+
+
+def _bg(view) -> str:
+    return view.backgroundBrush().color().name().lower()
+
+
+class TestRethemeViews:
+    def test_default_background_follows_config(self, qtbot, _restore_pg_config):
+        from lightfall.visualization.theme import apply_pyqtgraph_theme
+
+        apply_pyqtgraph_theme(theme_colors=_Theme("#101010", "#e0e0e0"))
+        view = pg.PlotWidget()
+        qtbot.addWidget(view)
+        assert _bg(view) == "#101010"
+
+        apply_pyqtgraph_theme(theme_colors=_Theme("#fafafa", "#202020"), is_dark=False)
+        assert _bg(view) == "#101010"  # pyqtgraph alone does not notice
+        themed_pg.retheme_all()
+        assert _bg(view) == "#fafafa"
+
+    def test_explicit_background_is_kept(self, qtbot, _restore_pg_config):
+        from lightfall.visualization.theme import apply_pyqtgraph_theme
+
+        view = pg.PlotWidget(background="#123456")
+        qtbot.addWidget(view)
+        apply_pyqtgraph_theme(theme_colors=_Theme("#fafafa", "#202020"), is_dark=False)
+        themed_pg.retheme_all()
+        assert _bg(view) == "#123456"
+
+    def test_default_axis_pen_follows_foreground_but_a_chosen_pen_stays(
+        self, qtbot, _restore_pg_config
+    ):
+        from lightfall.visualization.theme import apply_pyqtgraph_theme
+
+        apply_pyqtgraph_theme(theme_colors=_Theme("#101010", "#e0e0e0"))
+        view = pg.PlotWidget()
+        qtbot.addWidget(view)
+        bottom = view.getPlotItem().getAxis("bottom")
+        left = view.getPlotItem().getAxis("left")
+        bottom.setLabel("x", units="mm")
+        left.setPen("#ff0000")
+        assert bottom.pen().color().name() == "#e0e0e0"
+
+        apply_pyqtgraph_theme(theme_colors=_Theme("#fafafa", "#202020"), is_dark=False)
+        themed_pg.retheme_all()
+        assert bottom.pen().color().name() == "#202020"
+        assert bottom.labelStyle["color"] == "#202020"  # label re-rendered too
+        assert left.pen().color().name() == "#ff0000"
+
+
+class _Theme:
+    """Just enough of ThemeColors for colors_from_theme()."""
+
+    def __init__(self, background: str, text: str) -> None:
+        self.background = background
+        self.text = text
+        self.border = "#444444"
+        self.primary = "#3b82f6"
+        self.success = "#22c55e"
+        self.warning = "#f59e0b"
+        self.error = "#ef4444"

@@ -25,7 +25,13 @@ class DarkBlueThemePlugin(_builtin.DarkBlueThemePlugin, ThemePlugin):
 
 
 class IslandsThemePlugin(_builtin.IslandsThemePlugin, ThemePlugin):
-    pass
+    def get_theme_definition(self):
+        definition = super().get_theme_definition()
+        # Designed for the Islands layout, so it is on by default (a saved
+        # preference still overrides it). lightfall-utils >= 0.4 declares this
+        # itself; setting it here keeps the default with 0.3.x installed.
+        definition.islands_layout = True
+        return definition
 
 
 class CatppuccinMochaThemePlugin(_builtin.CatppuccinMochaThemePlugin, ThemePlugin):
