@@ -56,6 +56,7 @@ def run_on_main_thread(
         with assistant_action():
             return func(*args)
 
+    from lightfall.utils import main_thread_calls as mtc
     from lightfall.utils import main_thread_interrupt as mti
 
     label = label or getattr(func, "__name__", "agent code")
@@ -67,8 +68,22 @@ def run_on_main_thread(
         "started": threading.Event(),
         "done": threading.Event(),
     }
+    # Stopping the calling worker may cancel this call before it starts; a
+    # call that has started is never cut short (see main_thread_calls).
+    call = mtc.MainThreadCall()
+
+    def _on_cancel(reason: str) -> None:
+        result_holder["error"] = (
+            f"{label} was not run: {reason} before the main thread reached it. "
+            f"Nothing was done."
+        )
+        result_holder["done"].set()
+
+    call.on_cancel = _on_cancel
 
     def _wrapper() -> None:
+        if not call.claim():
+            return  # cancelled or timed out before it started: never run it
         result_holder["started"].set()
         try:
             with assistant_action():
@@ -82,13 +97,16 @@ def run_on_main_thread(
             import traceback
             result_holder["error"] = f"{exc!r}\n{traceback.format_exc()}"
         finally:
+            call.forget()
             result_holder["done"].set()
 
     invoke_in_main_thread(_wrapper, force_event=True)
 
     if not result_holder["done"].wait(timeout=timeout):
         stack = mti.main_thread_stack()
-        if not result_holder["started"].is_set():
+        # Withdraw a call that never started, so it cannot run after we have
+        # reported that it did not. If it just started, wait for it below.
+        if call.cancel():
             # Something else owns the main thread; never interrupt that.
             raise RuntimeError(
                 f"Timeout waiting for main thread execution: the main thread was "

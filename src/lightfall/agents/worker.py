@@ -148,6 +148,11 @@ class AgentWorker(QThread):
         Thread entry point. Creates event loop, connects, and processes queries.
         """
         try:
+            # Tool calls this worker queues to the GUI thread are its own, so
+            # stopping it can withdraw the ones not yet started (no deadlock).
+            from lightfall.utils.main_thread_calls import set_call_owner
+
+            set_call_owner(self)
             # Create persistent event loop
             self._loop = asyncio.new_event_loop()
             asyncio.set_event_loop(self._loop)
