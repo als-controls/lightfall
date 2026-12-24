@@ -98,3 +98,23 @@ def test_panel_registered_after_surface_snapshot(qtbot, window, registry):
 
     user = next(a for a in window._panels_menu.actions() if a.text() == "User")
     assert "Menu Test Late" in [a.text() for a in user.menu().actions()]
+
+
+def test_panel_registered_after_a_window_is_deleted(qtbot, registry):
+    # A deleted window's DockingManager must not outlive it: the ServiceRegistry
+    # keeps a reference, and an unparented manager stayed subscribed to the
+    # PanelRegistry singleton, so the next registration reached its deleted
+    # IconStripSidebar ("Internal C++ object already deleted").
+    from PySide6.QtCore import QEvent
+
+    from lightfall.ui import LFMainWindow
+
+    old = LFMainWindow()
+    QApplication.processEvents()
+    old.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    del old
+
+    # qtbot fails the test if the stale _on_panel_registered slot raises.
+    registry.register(_LatePanel, replace=True)
+    QApplication.processEvents()
