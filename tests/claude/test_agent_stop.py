@@ -82,4 +82,23 @@ def test_abandoned_worker_outlives_its_agent(qtbot, monkeypatch) -> None:
         assert worker.wait(5000)
         qtbot.waitUntil(
             lambda: worker not in agent_mod._abandoned_workers.values(), timeout=2000)
+        agent._worker = None  # don't let the agent's __del__ reach a collected worker
         ToolRegistry.reset_instance()
+
+
+def test_stop_with_an_already_deleted_worker_is_a_no_op() -> None:
+    # At interpreter exit the worker's wrapper can be collected before the
+    # agent's; the agent's __del__ -> stop() must not touch the dead object.
+    import shiboken6
+    from PySide6.QtCore import QThread
+
+    worker = QThread()
+    shiboken6.delete(worker)
+    fake_self = SimpleNamespace(
+        _worker=worker,
+        _is_connected=True,
+        _session_plugin_dir=Path("does-not-exist-xyz"),
+    )
+    QtClaudeAgent.stop(fake_self)  # type: ignore[arg-type]
+    assert fake_self._worker is None
+    assert fake_self._is_connected is False

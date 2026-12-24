@@ -181,6 +181,17 @@ _live_agents: "weakref.WeakSet[QtClaudeAgent]" = weakref.WeakSet()
 _abandoned_workers: dict[int, Any] = {}
 
 
+def _wrapper_deleted(obj: Any) -> bool:
+    """True if ``obj`` is a Qt object whose C++ side is already gone."""
+    if not isinstance(obj, QObject):
+        return False
+    try:
+        from shiboken6 import isValid
+    except ImportError:
+        return False
+    return not isValid(obj)
+
+
 def _abandon_worker(worker: Any) -> None:
     key = id(worker)
     if key in _abandoned_workers:
@@ -878,6 +889,9 @@ class QtClaudeAgent(QObject):
         manager = getattr(self, "_permission_manager", None)
         if manager is not None:
             manager.end_grant("the session was stopped")
+        if self._worker is not None and _wrapper_deleted(self._worker):
+            # Already destroyed (e.g. collected before this agent at exit).
+            self._worker = None
         if self._worker and self._worker.isRunning():
             self._worker.stop()
             if wait_ms <= 0:
