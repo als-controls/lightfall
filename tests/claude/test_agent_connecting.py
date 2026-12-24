@@ -77,3 +77,26 @@ def test_connect_error_is_reported_once(qtbot, env):
     qtbot.wait(100)
     assert len(errors) == 1, errors
     assert not agent.is_busy()
+
+
+def test_hung_connect_times_out_and_the_next_send_starts_fresh(qtbot, env, monkeypatch):
+    import lightfall.agents.worker as worker_mod
+
+    monkeypatch.setattr(worker_mod, "CONNECT_TIMEOUT_S", 0.3)
+    agent, created, state = env
+    hung = state["backend"]  # its gate never opens
+    errors: list[str] = []
+    agent.error_occurred.connect(errors.append)
+    agent.query_sync("a")
+    qtbot.waitUntil(lambda: created[0].isFinished(), timeout=5000)
+    qtbot.wait(50)
+    assert len(errors) == 1 and "did not connect within" in errors[0]
+    assert not agent.is_busy()
+
+    fresh = _GatedBackend(session_stream=True)
+    fresh.gate.set()
+    state["backend"] = fresh
+    agent.query_sync("b")
+    assert len(created) == 2  # a new worker, not the timed-out one
+    qtbot.waitUntil(lambda: fresh.sent == ["b"], timeout=5000)
+    assert hung.sent == []

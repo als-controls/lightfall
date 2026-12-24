@@ -118,3 +118,22 @@ def test_connect_failure_is_reported_once_and_clears_the_queue(qtbot, started):
     assert len(errors) == 1 and "no CLI" in errors[0]
     assert not w.is_processing
     assert w._query_queue.empty()
+
+
+def test_connect_that_never_finishes_ends_with_one_clear_error(qtbot, started, monkeypatch):
+    # Nothing else bounds the connect as a whole, so a hung backend would
+    # leave the worker (and the tab reusing it) stuck forever.
+    import lightfall.agents.worker as worker_mod
+
+    monkeypatch.setattr(worker_mod, "CONNECT_TIMEOUT_S", 0.3)
+    backend = _GatedBackend(session_stream=True)  # gate never opens
+    w = started(backend)
+    errors: list[str] = []
+    w.error_occurred.connect(errors.append)
+    w.send_query("hello")
+    qtbot.waitUntil(w.isFinished, timeout=5000)
+    qtbot.wait(50)
+    assert len(errors) == 1, errors
+    assert "did not connect within" in errors[0]
+    assert "Traceback" not in errors[0]
+    assert backend.sent == [] and not w.is_processing
