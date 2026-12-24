@@ -990,14 +990,21 @@ class QtClaudeAgent(QObject):
     def set_model(self, model: str | None) -> None:
         """Switch the model live (no reconnect). Applies on the next turn.
 
-        Stores the choice so a later reconnect (e.g. an effort change) keeps
-        the same model. If the worker is not connected yet, the stored value
-        is picked up by ``_ensure_connected`` via the options.
+        Stores the choice so a later reconnect (e.g. an effort change) or a
+        reset keeps the same model. A worker still connecting holds the request
+        until connect() is done; with no worker yet, Claude's client is rebuilt
+        with the new model.
         """
         self._model = model
         running = self._worker is not None and self._worker.isRunning()
-        # agy: a worker still connecting holds the request until connect() is done.
-        if running and (self._is_connected or self._agy):
+        if not self._agy and self.options is not None:
+            import dataclasses
+
+            self.options = dataclasses.replace(self.options, model=model)
+            self._session_config = dataclasses.replace(self._session_config, model=model)
+            if not running:
+                self.client = ClaudeSDKClient(options=self.options)
+        if running:
             self._worker.request_set_model(model)
             if self._agy:
                 import dataclasses
@@ -1238,9 +1245,11 @@ class QtClaudeAgent(QObject):
                 resume=None,
                 continue_conversation=False,
                 plugins=[{"type": "local", "path": str(plugin_dir)}],
+                model=self._model,
             )
             self._session_config = dataclasses.replace(
-                self._session_config, resume=None, skills_dir=plugin_dir
+                self._session_config, resume=None, skills_dir=plugin_dir,
+                model=self._model,
             )
             self.client = ClaudeSDKClient(options=self.options)
         except Exception:
