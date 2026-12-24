@@ -15,7 +15,7 @@ from lightfall.ui.panels.base import BasePanel, PanelMetadata
 from lightfall.ui.widgets.document_stream import DocumentStreamWidget
 
 if TYPE_CHECKING:
-    from lightfall.acquire import QRunEngine
+    from lightfall.acquire import BlueskyEngine
 
 
 class DocumentsPanel(BasePanel):
@@ -25,9 +25,9 @@ class DocumentsPanel(BasePanel):
     during RunEngine execution in a hierarchical tree view.
 
     Example:
-        >>> from lightfall.acquire import get_run_engine
+        >>> from lightfall.acquire import get_engine
         >>> panel = DocumentsPanel()
-        >>> panel.set_run_engine(get_run_engine())
+        >>> panel.set_run_engine(get_engine())
     """
 
     panel_metadata: ClassVar[PanelMetadata] = PanelMetadata(
@@ -54,7 +54,7 @@ class DocumentsPanel(BasePanel):
         Args:
             parent: Parent widget.
         """
-        self._re: QRunEngine | None = None
+        self._re: BlueskyEngine | None = None
         super().__init__(parent)
 
     def _setup_ui(self) -> None:
@@ -114,17 +114,17 @@ class DocumentsPanel(BasePanel):
     def _auto_configure(self) -> None:
         """Auto-configure with RunEngine singleton."""
         try:
-            from lightfall.acquire import get_run_engine
-            re = get_run_engine()
+            from lightfall.acquire import get_engine
+            re = get_engine()
             self.set_run_engine(re)
         except Exception as e:
             logger.debug("Could not auto-configure RunEngine: {}", e)
 
-    def set_run_engine(self, re: QRunEngine) -> None:
-        """Connect to a QRunEngine instance.
+    def set_run_engine(self, re: BlueskyEngine) -> None:
+        """Connect to a BlueskyEngine instance.
 
         Args:
-            re: The QRunEngine to monitor.
+            re: The engine to monitor.
         """
         self._re = re
         self._doc_stream.set_run_engine(re)

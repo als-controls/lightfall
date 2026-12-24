@@ -129,8 +129,8 @@ class EventListener(QObject):
 
     def _connect_run_engine(self) -> None:
         try:
-            from lightfall.acquire import get_run_engine
-            re = get_run_engine()
+            from lightfall.acquire import get_engine
+            re = get_engine()
             re.sigDocumentYield.connect(self._on_run_document)
             logger.info("EventListener connected to RunEngine")
         except Exception as exc:

@@ -70,13 +70,13 @@ acquisition lifecycle:
 
 ```python
 from lightfall.devices import DeviceCatalog
-from lightfall.acquire import get_run_engine
+from lightfall.acquire import get_engine
 
 def _wire_global_events(self) -> None:
     catalog = DeviceCatalog.get_instance()
     catalog.device_connected.connect(self._on_device_connected)  # emits device_id
 
-    engine = get_run_engine()
+    engine = get_engine()
     engine.sigFinish.connect(self._on_plan_complete)        # plan finished
     engine.sigStateChanged.connect(self._on_engine_state)   # emits state str
 
