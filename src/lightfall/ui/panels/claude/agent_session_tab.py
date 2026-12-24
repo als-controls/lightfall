@@ -159,6 +159,8 @@ class AgentSessionTab(QWidget):
     widget_created = Signal(object)
     widget_destroyed = Signal()
     bus_pending_changed = Signal(int)
+    cards_changed = Signal(int)   # open approval/work/question cards
+    card_opened = Signal(str)     # "approval" or "question"
 
     # Set in __init__ (class defaults cover tabs assembled without it).
     voice_queue = None  # VoiceQueue | None
@@ -320,6 +322,12 @@ class AgentSessionTab(QWidget):
         # Pending agent-message badge for this tab.
         if hasattr(self.claude_widget, "bus_pending_changed"):
             self.claude_widget.bus_pending_changed.connect(self.bus_pending_changed)
+        # Open cards, so the panel can point at a tab the user is not looking at.
+        if hasattr(self.claude_widget, "cards_changed"):
+            self.claude_widget.cards_changed.connect(self.cards_changed)
+            self.claude_widget.card_opened.connect(self.card_opened)
+        # A rebuilt widget starts with no cards; clear any the old one left marked.
+        self.cards_changed.emit(0)
 
         # Panel-scoped extras (cockpit, sidebar icon, permission toasts) are
         # wired here, before bus registration -- the same order the monolithic
@@ -453,6 +461,7 @@ class AgentSessionTab(QWidget):
             )
             self._carried_bus_messages = []
         self.bus_pending_changed.emit(0)
+        self.cards_changed.emit(0)
         self._rebuild_from_session_id = None
         error_label = QLabel(f"Assistant unavailable\n\n{message}")
         error_label.setWordWrap(True)

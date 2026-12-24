@@ -293,6 +293,8 @@ class ClaudeAssistantWidget(QWidget):
     model_override: str | None = None
     effort_override: str | None = None
     bus_pending_changed = Signal(int)      # pending agent-message card count
+    cards_changed = Signal(int)            # open approval/work/question cards
+    card_opened = Signal(str)              # "approval" or "question"
 
     # Snapshotted in __init__ (class defaults cover widgets built without it).
     _backend_info = None
@@ -1269,6 +1271,7 @@ class ClaudeAssistantWidget(QWidget):
             if card is not None:
                 card.deleteLater()
         self._work_cards.clear()
+        self.cards_changed.emit(0)
         self._active_work_card = None
         # Clear any in-progress streaming bubbles
         self._streaming_bubbles.clear()
@@ -2113,6 +2116,8 @@ class ClaudeAssistantWidget(QWidget):
 
         # Emit signal for external listeners
         self.approval_needed.emit(request_id, tool_name, tool_input)
+        self.card_opened.emit("approval")
+        self._emit_cards_changed()
 
         # Focus the widget for keyboard shortcuts
         widget.setFocus()
@@ -2185,6 +2190,7 @@ class ClaudeAssistantWidget(QWidget):
         # Remove from tracking
         self._pending_tool_names.pop(request_id, None)
         widget = self._pending_permission_widgets.pop(request_id, None)
+        self._emit_cards_changed()
 
         if widget:
             # Remove from layout (will be deleted)
@@ -2245,6 +2251,8 @@ class ClaudeAssistantWidget(QWidget):
         self._append_system_message(
             f"{self.speaker_name} proposes work for one approval: {view.get('title', '')}")
         self.approval_needed.emit(request_id, "lightfall_propose_work", view)
+        self.card_opened.emit("approval")
+        self._emit_cards_changed()
         card.setFocus()
 
     def _on_work_approved(self, request_id: str) -> None:
@@ -2271,6 +2279,7 @@ class ClaudeAssistantWidget(QWidget):
 
     def _remove_work_card(self, request_id: str) -> None:
         card = self._work_cards.pop(request_id, None)
+        self._emit_cards_changed()
         if card is not None:
             self._permission_layout.removeWidget(card)
             card.deleteLater()
@@ -2308,6 +2317,7 @@ class ClaudeAssistantWidget(QWidget):
         for request_id, card in list(self._work_cards.items()):
             if card.state == "approved":
                 del self._work_cards[request_id]
+                self._emit_cards_changed()
                 card.set_grant(grant)
                 self._active_work_card = card
                 self._drain_voice_queue()
@@ -2324,6 +2334,8 @@ class ClaudeAssistantWidget(QWidget):
         self._pending_question_widgets[request_id] = widget
         self._permission_layout.addWidget(widget)
         self._permission_container.show()
+        self.card_opened.emit("question")
+        self._emit_cards_changed()
         widget.setFocus()
 
     @Slot(str, dict)
@@ -2340,12 +2352,22 @@ class ClaudeAssistantWidget(QWidget):
 
     def _cleanup_question_widget(self, request_id: str) -> None:
         widget = self._pending_question_widgets.pop(request_id, None)
+        self._emit_cards_changed()
         if widget is not None:
             self._permission_layout.removeWidget(widget)
             widget.deleteLater()
         # Hide the container only if nothing else is using it.
         if not self._has_docked_cards():
             self._permission_container.hide()
+
+    def open_card_count(self) -> int:
+        """Approval, work and question cards waiting for the user."""
+        return (len(self._pending_permission_widgets)
+                + len(self._pending_question_widgets)
+                + len(getattr(self, "_work_cards", {})))
+
+    def _emit_cards_changed(self) -> None:
+        self.cards_changed.emit(self.open_card_count())
 
     def _format_tool_name(self, name: str) -> str:
         """Format tool name for display (strip MCP prefixes)."""
