@@ -459,13 +459,14 @@ class QtClaudeAgent(QObject):
         self._permission_manager.grant_changed.connect(self.grant_changed.emit)
         self._recorded_grant = None  # the grant whose approval is in the logbook
         self._permission_manager.grant_changed.connect(self._record_grant)
+        # Expiry also withdraws question cards, which show in every mode.
+        self._permission_manager.permission_expired.connect(
+            self.permission_expired.emit
+        )
         if require_approval:
             # Forward standard permission requests to our signal
             self._permission_manager.permission_requested.connect(
                 self.permission_requested.emit
-            )
-            self._permission_manager.permission_expired.connect(
-                self.permission_expired.emit
             )
 
         # Always-on tool servers, filtered by the spec's lightfall.builtin_tools (None =

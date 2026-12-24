@@ -712,11 +712,13 @@ class ClaudeAssistantWidget(QWidget):
         # user still wants to see clarifying questions; the agent.py
         # mirror of this asymmetry must be kept in sync with this.
         self.agent.question_requested.connect(self._on_question_requested)
+        # Expiry withdraws question cards too, so it is connected in every mode;
+        # ids without a card (permission requests in bypass mode) are ignored.
+        self.agent.permission_expired.connect(self._on_permission_expired)
 
         # Standard permission approval signals only when approvals required.
         if self._require_approval:
             self.agent.permission_requested.connect(self._on_permission_requested)
-            self.agent.permission_expired.connect(self._on_permission_expired)
             # Work proposals (plan-then-approve); absent on older or fake agents.
             for name, slot in (("work_approval_requested", self._on_work_approval_requested),
                                ("grant_changed", self._on_grant_changed)):

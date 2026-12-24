@@ -713,21 +713,23 @@ class PermissionManager(QObject):
 
         self.question_requested.emit(request_id, questions)
 
+        answers = None
         try:
             await asyncio.wait_for(event.wait(), timeout=self._human_wait(300))
+            answers = self._question_responses.get(request_id)
         except TimeoutError:
-            self.permission_expired.emit(request_id)  # withdraw the card
+            pass
+        finally:
             self._pending_questions.pop(request_id, None)
             self._pending_question_loops.pop(request_id, None)
             self._question_responses.pop(request_id, None)
-            return (False, {})
-
-        self._pending_questions.pop(request_id, None)
-        self._pending_question_loops.pop(request_id, None)
-        answers = self._question_responses.pop(request_id, None)
-        if answers is None:
-            return (False, {})
-        return (True, answers)
+            if answers is None:
+                # Timed out, cancelled (task cancel or cancel_all_pending) or
+                # dismissed by the user: withdraw the card. The widget ignores
+                # ids whose card is already gone, so after a user cancel this
+                # does nothing.
+                self.permission_expired.emit(request_id)
+        return (True, answers) if answers is not None else (False, {})
 
     def respond_to_question(
         self, request_id: str, answers: dict[str, str] | None
