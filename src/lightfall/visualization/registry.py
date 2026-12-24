@@ -77,22 +77,6 @@ class VisualizationRegistry:
             self._visualizations[name] = plugin
             logger.debug("Registered visualization: {}", name)
 
-    def unregister_visualization(self, name: str) -> bool:
-        """Unregister a visualization plugin.
-
-        Args:
-            name: Name of the plugin to unregister.
-
-        Returns:
-            True if plugin was removed, False if not found.
-        """
-        with self._viz_lock:
-            if name in self._visualizations:
-                del self._visualizations[name]
-                logger.debug("Unregistered visualization: {}", name)
-                return True
-            return False
-
     def get_visualization(self, name: str) -> Any | None:
         """Get a visualization plugin by name.
 

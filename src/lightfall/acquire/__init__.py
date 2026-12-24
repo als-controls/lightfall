@@ -6,7 +6,7 @@ Components:
 - Engine: Protocol defining the engine interface
 - EngineState: Enumeration of possible engine states
 - BaseEngine: Abstract base class with common implementation
-- BlueskyEngine: Bluesky RunEngine wrapper (also available as QRunEngine)
+- BlueskyEngine: Bluesky RunEngine wrapper
 - MockEngine: Simple mock engine for testing
 - get_engine: Singleton accessor for the default engine
 - SignalConfiguration: UI model for signal selection
@@ -33,18 +33,6 @@ from lightfall.acquire.signals import (
     SignalPreset,
 )
 
-# Backward compatibility aliases
-QRunEngine = BlueskyEngine
-
-
-def get_run_engine(**kwargs):
-    """Get the global QRunEngine instance.
-
-    Deprecated: Use get_engine() instead.
-    """
-    return get_engine(**kwargs)
-
-
 __all__ = [
     # Engine abstraction
     "Engine",
@@ -56,9 +44,6 @@ __all__ = [
     "get_engine",
     "set_engine",
     "reset_engine",
-    # Backward compatibility
-    "QRunEngine",
-    "get_run_engine",
     # Signals
     "SignalConfiguration",
     "SignalDefinition",

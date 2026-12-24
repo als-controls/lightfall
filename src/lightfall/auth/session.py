@@ -1014,26 +1014,6 @@ class SessionManager(QObject):
         except Exception as exc:
             logger.debug("Logbook purge on logout skipped: {}", exc)
 
-    async def refresh_session(self) -> bool:
-        """Attempt to refresh the current session.
-
-        Returns:
-            True if refresh succeeded.
-        """
-        if self._session is None or self._provider is None:
-            return False
-
-        try:
-            new_session = await self._provider.refresh(self._session)
-            if new_session:
-                self._session = new_session
-                logger.debug("Session refreshed for '{}'", new_session.user.username)
-                return True
-        except Exception as e:
-            logger.warning("Session refresh failed: {}", e)
-
-        return False
-
     def enter_offline_mode(self) -> None:
         """Enter offline mode due to network unavailability."""
         if self._offline_mode:

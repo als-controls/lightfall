@@ -484,29 +484,6 @@ class TestEngineSingleton:
             get_engine("unknown_type")
 
 
-class TestBackwardCompatibility:
-    """Tests for backward compatibility with QRunEngine."""
-
-    def test_qrunengine_alias(self) -> None:
-        """Test that QRunEngine is an alias for BlueskyEngine."""
-        from lightfall.acquire import QRunEngine
-
-        assert QRunEngine is BlueskyEngine
-
-    def test_get_run_engine_alias(self, qapp) -> None:
-        """Test that get_run_engine still works."""
-        from lightfall.acquire import get_run_engine
-
-        reset_engine()
-
-        try:
-            # Should work without errors
-            engine = get_run_engine()
-            assert engine is not None
-        finally:
-            reset_engine()
-
-
 class TestToastNotifications:
     """Tests for toast notifications in engines."""
 

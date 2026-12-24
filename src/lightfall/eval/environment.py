@@ -158,7 +158,6 @@ class SimEnvironment:
             raise RuntimeError("sim devices did not load")
 
     def _start_engine(self) -> None:
-        from lightfall.acquire import get_run_engine
         from lightfall.acquire.engine import get_engine
 
         self.engine = get_engine()
@@ -166,7 +165,7 @@ class SimEnvironment:
 
         engine_guard.install(self.engine)  # same guard as the app
         try:
-            get_run_engine().sigDocumentYield.connect(
+            self.engine.sigDocumentYield.connect(
                 lambda name, doc: self.documents.append((name, dict(doc))))
         except Exception:  # noqa: BLE001
             logger.debug("eval: document recorder not attached", exc_info=True)

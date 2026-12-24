@@ -504,41 +504,6 @@ class TiledService(QObject):
             return None
 
     @staticmethod
-    def _test_proxy_connectivity(proxy_url: str, target_url: str) -> None:
-        """Test that the proxy can actually reach the target URL.
-
-        Args:
-            proxy_url: The SOCKS/HTTP proxy URL.
-            target_url: The target URL to test.
-        """
-        try:
-            import httpx
-
-            if proxy_url.startswith("socks"):
-                from httpx_socks import SyncProxyTransport
-
-                transport = SyncProxyTransport.from_url(proxy_url)
-                with httpx.Client(transport=transport, timeout=10.0) as client:
-                    resp = client.get(target_url)
-                    logger.info(
-                        "Proxy connectivity test OK: {} → {} (status {})",
-                        proxy_url,
-                        target_url,
-                        resp.status_code,
-                    )
-            else:
-                with httpx.Client(proxy=proxy_url, timeout=10.0) as client:
-                    resp = client.get(target_url)
-                    logger.info(
-                        "Proxy connectivity test OK: {} → {} (status {})",
-                        proxy_url,
-                        target_url,
-                        resp.status_code,
-                    )
-        except Exception as e:
-            logger.error("Proxy connectivity test FAILED: {} → {}: {}", proxy_url, target_url, e)
-
-    @staticmethod
     def _patch_tiled_for_proxy(proxy_url: str) -> dict[str, Any] | None:
         """Patch tiled to use a SOCKS/HTTP proxy for all connections.
 

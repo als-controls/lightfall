@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 import qtawesome as qta
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QDockWidget,
     QFrame,
@@ -30,42 +30,6 @@ from lightfall.utils.logging import logger
 
 if TYPE_CHECKING:
     from lightfall.ui.panels.base import BasePanel
-
-
-def resolve_panel_icon(icon_name: str, size: int = 19) -> QIcon:
-    """Resolve a panel icon name to a QIcon.
-
-    Args:
-        icon_name: Icon name (QtAwesome name like "fa5s.bolt" or path).
-        size: Icon size in pixels for crisp rendering.
-
-    Returns:
-        QIcon instance.
-    """
-    if not icon_name:
-        return QIcon()
-
-    # Get theme color for icon
-    try:
-        from lightfall.ui.theme import ThemeManager
-        theme_mgr = ThemeManager.get_instance()
-        icon_color = theme_mgr.colors.text
-    except Exception:
-        icon_color = "#d4d4d4"
-
-    try:
-        if "." not in icon_name:
-            for prefix in ["fa5s", "fa5", "mdi", "mdi6", "ri"]:
-                try:
-                    return qta.icon(f"{prefix}.{icon_name}", color=icon_color)
-                except Exception:
-                    continue
-        else:
-            return qta.icon(icon_name, color=icon_color)
-    except Exception:
-        pass
-
-    return QIcon(icon_name)
 
 
 class PanelTitleBar(QFrame):
@@ -333,7 +297,6 @@ class PanelDockWidget(QDockWidget):
             )
             self.topLevelChanged.connect(self._title_bar.set_floating)
             self.setTitleBarWidget(self._title_bar)
-
 
 
         # Connect visibility to panel lifecycle

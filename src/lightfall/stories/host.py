@@ -140,9 +140,9 @@ class LiveHost:
         return get_engine()
 
     def start_recording(self) -> None:
-        from lightfall.acquire import get_run_engine
+        from lightfall.acquire import get_engine
 
-        self.recorder.start(get_run_engine())
+        self.recorder.start(get_engine())
 
     def stop_recording(self) -> None:
         self.recorder.stop()

@@ -57,7 +57,6 @@ class PluginInfo:
         return self.module_name.rpartition(".")[2]
 
 
-
 class UserPluginService(QObject):
     """Service for loading user-defined plugins with hot-reload.
 
@@ -156,30 +155,6 @@ class UserPluginService(QObject):
             Path to ~/lightfall/plugins/
         """
         return self._plugins_dir
-
-    def open_plugins_folder(self) -> bool:
-        """Open the plugins folder in the system file explorer.
-
-        Returns:
-            True if successful.
-        """
-        import os
-        import subprocess
-        import sys as sys_module
-
-        self._ensure_directory()
-
-        try:
-            if sys_module.platform == "win32":
-                os.startfile(str(self._plugins_dir))
-            elif sys_module.platform == "darwin":
-                subprocess.run(["open", str(self._plugins_dir)], check=True)
-            else:
-                subprocess.run(["xdg-open", str(self._plugins_dir)], check=True)
-            return True
-        except Exception as e:
-            logger.error("Failed to open plugins folder: {}", e)
-            return False
 
     def load_all_plugins(
         self, synced: list[SourceItem] | None = None

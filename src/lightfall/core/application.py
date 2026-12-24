@@ -734,23 +734,3 @@ class LFApplication(QObject):
         """
         if self._qt_app:
             self._qt_app.exit(exit_code)
-
-    def post_event(self, receiver: QObject, event: LFEvent) -> None:
-        """
-        Post an NCS event to a receiver.
-
-        Args:
-            receiver: The object to receive the event.
-            event: The event to post.
-        """
-        QCoreApplication.postEvent(receiver, event)
-
-    def broadcast_event(self, event: LFEvent) -> None:
-        """
-        Broadcast an event to the application.
-
-        Args:
-            event: The event to broadcast.
-        """
-        if self._qt_app:
-            QCoreApplication.postEvent(self._qt_app, event)
