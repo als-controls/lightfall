@@ -429,3 +429,38 @@ def test_current_assistant_widget_tracks_tab(tab_panel):
     panel._tabs.setCurrentWidget(tab)
     assert panel.current_assistant_widget() is None
     assert panel.assistant_widgets() == [main_w]
+
+
+@pytest.mark.parametrize("auto_restore", [False, True])
+def test_reload_keeping_conversation_resumes_it(qtbot, build_env, auto_restore):
+    # An effort change rebuilds the agent; the conversation is kept whether or
+    # not auto-restore is on (and auto-restore's saved id is not used instead).
+    build_env["auto_restore"] = auto_restore
+    build_env["last"] = "OLDER"
+    tab = AgentSessionTab()
+    qtbot.addWidget(tab)
+    tab.initialize()
+    tab.claude_widget.agent._current_session_id = "S1"
+
+    tab.reload_keeping_conversation()
+    _flush_deletes()
+    assert tab.claude_widget.agent.current_session_id == "S1"
+
+
+def test_reload_keeping_conversation_on_a_secondary_tab(qtbot, build_env):
+    tab = AgentSessionTab(spec=_spec("saxs"))
+    qtbot.addWidget(tab)
+    tab.initialize()
+    tab.claude_widget.agent._current_session_id = "S7"
+    tab.reload_keeping_conversation()
+    _flush_deletes()
+    assert tab.claude_widget.agent.current_session_id == "S7"
+
+
+def test_reload_keeping_conversation_without_one_just_reloads(qtbot, build_env):
+    tab = AgentSessionTab()
+    qtbot.addWidget(tab)
+    tab.initialize()
+    tab.reload_keeping_conversation()
+    _flush_deletes()
+    assert tab.claude_widget.agent.current_session_id is None

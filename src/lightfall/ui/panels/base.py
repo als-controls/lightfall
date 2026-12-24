@@ -320,8 +320,9 @@ class BasePanel(QWidget):
     def closeEvent(self, event) -> None:
         """Handle close event."""
         if self.can_close():
-            self.closing.emit()
-            self._on_closing()
+            if not getattr(self, "_removed_from_docking", False):
+                self.closing.emit()
+                self._on_closing()
             event.accept()
             logger.debug("Panel closing: {}", self.panel_metadata.id)
         else:
@@ -330,6 +331,18 @@ class BasePanel(QWidget):
     def _on_closing(self) -> None:
         """Hook for subclasses when panel is closing."""
         pass
+
+    def run_removal_hooks(self) -> None:
+        """Run the close hooks for a panel the docking system is deleting.
+
+        Runs once; a later ``closeEvent`` on the same instance (e.g. from
+        ``PanelRegistry.destroy_singleton``) does not repeat them.
+        """
+        if getattr(self, "_removed_from_docking", False):
+            return
+        self._removed_from_docking = True
+        self.closing.emit()
+        self._on_closing()
 
     # Sidebar icon updates
 

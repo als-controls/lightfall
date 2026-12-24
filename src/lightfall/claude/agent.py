@@ -175,6 +175,35 @@ patch_sdk_no_console_window()
 # _on_closing cannot be relied on to stop its sessions.
 _live_agents: "weakref.WeakSet[QtClaudeAgent]" = weakref.WeakSet()
 
+# Workers that did not stop when their agent was stopped. Detached from the
+# agent so deleting it (closing a tab) never destroys a running QThread, which
+# Qt answers with qFatal; dropped here once they finish.
+_abandoned_workers: dict[int, Any] = {}
+
+
+def _wrapper_deleted(obj: Any) -> bool:
+    """True if ``obj`` is a Qt object whose C++ side is already gone."""
+    if not isinstance(obj, QObject):
+        return False
+    try:
+        from shiboken6 import isValid
+    except ImportError:
+        return False
+    return not isValid(obj)
+
+
+def _abandon_worker(worker: Any) -> None:
+    key = id(worker)
+    if key in _abandoned_workers:
+        return
+    _abandoned_workers[key] = worker
+    set_parent = getattr(worker, "setParent", None)
+    if set_parent is not None:
+        set_parent(None)
+    finished = getattr(worker, "finished", None)
+    if finished is not None:
+        finished.connect(lambda: _abandoned_workers.pop(key, None))
+
 
 def stop_all_agents() -> list[Any]:
     """Signal every live agent's worker to stop, without joining (shutdown path).
@@ -860,10 +889,14 @@ class QtClaudeAgent(QObject):
         manager = getattr(self, "_permission_manager", None)
         if manager is not None:
             manager.end_grant("the session was stopped")
+        if self._worker is not None and _wrapper_deleted(self._worker):
+            # Already destroyed (e.g. collected before this agent at exit).
+            self._worker = None
         if self._worker and self._worker.isRunning():
             self._worker.stop()
             if wait_ms <= 0:
                 logger.debug("Claude worker signalled to stop; not waiting (shutdown path)")
+                _abandon_worker(self._worker)
             elif not self._worker.wait(wait_ms):
                 # Do NOT terminate(): killing a QThread that is executing
                 # Python corrupts the interpreter heap and crashes the whole
@@ -874,6 +907,7 @@ class QtClaudeAgent(QObject):
                     "rather than force-terminating (terminate() would risk "
                     "corrupting the interpreter and crashing the process)."
                 )
+                _abandon_worker(self._worker)
         self._is_connected = False
 
         # Clean up the per-session SDK plugin dir
@@ -990,14 +1024,21 @@ class QtClaudeAgent(QObject):
     def set_model(self, model: str | None) -> None:
         """Switch the model live (no reconnect). Applies on the next turn.
 
-        Stores the choice so a later reconnect (e.g. an effort change) keeps
-        the same model. If the worker is not connected yet, the stored value
-        is picked up by ``_ensure_connected`` via the options.
+        Stores the choice so a later reconnect (e.g. an effort change) or a
+        reset keeps the same model. A worker still connecting holds the request
+        until connect() is done; with no worker yet, Claude's client is rebuilt
+        with the new model.
         """
         self._model = model
         running = self._worker is not None and self._worker.isRunning()
-        # agy: a worker still connecting holds the request until connect() is done.
-        if running and (self._is_connected or self._agy):
+        if not self._agy and self.options is not None:
+            import dataclasses
+
+            self.options = dataclasses.replace(self.options, model=model)
+            self._session_config = dataclasses.replace(self._session_config, model=model)
+            if not running:
+                self.client = ClaudeSDKClient(options=self.options)
+        if running:
             self._worker.request_set_model(model)
             if self._agy:
                 import dataclasses
@@ -1238,9 +1279,11 @@ class QtClaudeAgent(QObject):
                 resume=None,
                 continue_conversation=False,
                 plugins=[{"type": "local", "path": str(plugin_dir)}],
+                model=self._model,
             )
             self._session_config = dataclasses.replace(
-                self._session_config, resume=None, skills_dir=plugin_dir
+                self._session_config, resume=None, skills_dir=plugin_dir,
+                model=self._model,
             )
             self.client = ClaudeSDKClient(options=self.options)
         except Exception:

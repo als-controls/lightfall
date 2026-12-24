@@ -150,3 +150,20 @@ class TestForeignStatusEnum:
         assert panel.status is foreign.UNINITIALIZED
         assert docking.get_panel_status("test.p1") is PanelStatus.SUCCESS
         ThemeManager.get_instance().colors_changed.emit()  # must not raise
+
+
+class TestRemovePanelCloseHooks:
+    def test_remove_panel_runs_close_hooks_once(self, docking):
+        # A removed panel is deleted; without its close hooks the Assistant's
+        # sessions keep running workers and deleting them aborts the app.
+        _register_deferred(docking, "test.p1")
+        panel = docking._instantiate_deferred_panel("test.p1")
+        calls = []
+        panel.closing.connect(lambda: calls.append("signal"))
+        panel._on_closing = lambda: calls.append("hook")
+
+        docking.remove_panel("test.p1")
+        assert calls == ["signal", "hook"]
+
+        panel.close()  # e.g. PanelRegistry.destroy_singleton after a live reload
+        assert calls == ["signal", "hook"]

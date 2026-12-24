@@ -524,6 +524,16 @@ class DockingManager(QObject):
 
         self._release_theater(panel_id)
 
+        # The panel is deleted below, without a closeEvent: run its close hooks
+        # now (the Assistant stops its sessions' workers there; deleting a
+        # running worker thread aborts the app).
+        panel = getattr(widget, "panel", None)
+        if panel is not None:
+            try:
+                panel.run_removal_hooks()
+            except Exception:  # noqa: BLE001 - removal must still happen
+                logger.exception("Close hooks failed for panel {}", panel_id)
+
         self._panel_widgets.pop(panel_id)
         self._panel_areas.pop(panel_id, None)
         self._panel_status.pop(panel_id, None)
