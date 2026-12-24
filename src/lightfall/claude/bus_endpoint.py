@@ -213,6 +213,17 @@ class ClaudeSessionEndpoint(QObject):
     def pending(self) -> list[tuple[str, str]]:
         return list(self._pending)
 
+    def restore_pending(self, messages: list[tuple[str, str]]) -> None:
+        """Re-queue messages carried over from a torn-down endpoint, in order.
+
+        Used when a session's widget is rebuilt: these messages were already
+        queued once, so they come back as pending cards (``message_queued``)
+        without being submitted or re-announced through ``on_queued``.
+        """
+        for sender, message in messages:
+            self._pending.append((sender, message))
+            self.message_queued.emit(sender, message)
+
     def accept(self, index: int) -> bool:
         """Submit pending[index] via the submit callable.
 
