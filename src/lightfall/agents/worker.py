@@ -173,6 +173,10 @@ class AgentWorker(QThread):
             import traceback
             error_details = traceback.format_exc()
             logger.error("AgentWorker error: {}", error_details)
+            # Nothing queued will ever be sent: don't leave it looking busy.
+            self._should_stop = True
+            self._drop_unsent()
+            self._reset_session_state()
             self.error_occurred.emit(f"Worker error: {str(e)}\n{error_details}")
 
         finally:
@@ -484,17 +488,33 @@ class AgentWorker(QThread):
         """
         Queue a query to be processed.
 
+        A query sent while ``connect()`` is still running waits in the queue and
+        is sent once the connection is up (or dropped by a cancel or a failed
+        connect).
+
         Args:
             prompt: The query to send
         """
-        if self._is_connected:
-            logger.debug("Queuing query: {}...", prompt[:50])
+        if self._should_stop:
+            logger.warning("Cannot send query — the worker is stopping")
+            return
+        logger.debug("Queuing query: {}...", prompt[:50])
+        if self._session_mode:
+            with self._pending_lock:
+                self._pending_prompts += 1
+        self._query_queue.put(prompt)
+
+    def _drop_unsent(self) -> int:
+        """Empty the query queue; returns how many prompts were dropped."""
+        dropped = 0
+        while True:
+            try:
+                self._query_queue.get_nowait()
+            except Empty:
+                return dropped
+            dropped += 1
             if self._session_mode:
-                with self._pending_lock:
-                    self._pending_prompts += 1
-            self._query_queue.put(prompt)
-        else:
-            logger.warning("Cannot send query — not connected!")
+                self._dec_pending()
 
     def cancel_current_query(self) -> bool:
         """
@@ -509,6 +529,17 @@ class AgentWorker(QThread):
         Returns:
             True if a query was being processed and cancel was requested.
         """
+        # Still connecting: nothing has reached the backend, so the queued
+        # prompts are simply dropped. The lock keeps run() from starting to
+        # send them between the check and the drop.
+        with self._connect_lock:
+            if not self._is_connected:
+                if self._drop_unsent() == 0:
+                    return False
+                if self._permission_manager is not None:
+                    self._permission_manager.cancel_all_pending()
+                self.query_cancelled.emit()
+                return True
         if self.is_processing:
             self._cancel_requested = True
             if self._session_mode and self._cancel_at is None:
