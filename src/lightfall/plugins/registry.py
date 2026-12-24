@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from lightfall.plugins.errors import PluginStatus
 from lightfall.plugins.info import PluginInfo
 
 if TYPE_CHECKING:
@@ -132,21 +131,6 @@ class PluginRegistry:
         with self._lock:
             type_plugins = self._plugins.get(type_name, {})
             return type_plugins.get(name)
-
-    def get_plugin_instance(self, type_name: str, name: str) -> Any | None:
-        """Get a plugin instance by type and name.
-
-        Args:
-            type_name: Plugin type.
-            name: Plugin name.
-
-        Returns:
-            Plugin instance or None if not found/not ready.
-        """
-        info = self.get(type_name, name)
-        if info and info.is_ready:
-            return info.instance
-        return None
 
     def get_by_type(self, type_name: str) -> list[PluginInfo]:
         """Get all plugins of a specific type.
@@ -285,25 +269,3 @@ class PluginRegistry:
                 "manifests": list(self._manifest_plugins.keys()),
                 "by_type": by_type,
             }
-
-    def update_status(
-        self,
-        type_name: str,
-        name: str,
-        status: PluginStatus,
-        error: str | None = None,
-    ) -> None:
-        """Update the status of a plugin.
-
-        Args:
-            type_name: Plugin type.
-            name: Plugin name.
-            status: New status.
-            error: Error message (for failed states).
-        """
-        with self._lock:
-            info = self.get(type_name, name)
-            if info:
-                info.status = status
-                if error:
-                    info.error = error
