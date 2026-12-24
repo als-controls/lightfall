@@ -1474,19 +1474,36 @@ class ClaudeAssistantWidget(QWidget):
             self.voice_queue.release()
         self._drain_voice_queue()
 
+    def _bus_wait_reason(self) -> str | None:
+        """Why a message from another agent cannot start a turn now, or None.
+
+        It waits for a running turn, for any open permission, work or
+        question card, for prompts the user queued (even paused or held
+        ones: those are the user's and go first), and for a draft in the
+        input box.
+        """
+        if self.agent.is_busy() or self._is_busy:
+            return "agent busy — try again"
+        if (self._pending_permission_widgets or self._pending_question_widgets
+                or getattr(self, "_work_cards", None)):
+            return "waiting for your answer on a card above"
+        queue = self.voice_queue
+        if queue is not None and len(queue):
+            return "your queued messages go first"
+        if self.input_field.toPlainText().strip():
+            return "send or clear your draft first"
+        return None
+
     def _submit_bus_prompt(self, text: str) -> bool:
         """Inject a bus-delivered prompt into the session, as if the user typed it.
 
-        Returns False (without side effects) if a query is already in flight,
-        or if the user has an in-progress draft in the input field (the
-        endpoint re-queues the message and the banner reflects the residue).
+        Returns False (without side effects) when ``_bus_wait_reason`` names a
+        reason to wait; the endpoint keeps the message queued as a card.
         """
         text = text.strip()
         if not text:
             return False
-        if self.agent.is_busy() or self._is_busy:
-            return False
-        if self.input_field.toPlainText().strip():
+        if self._bus_wait_reason() is not None:
             return False
         self._send_prompt(text)
         return True
@@ -1640,7 +1657,7 @@ class ClaudeAssistantWidget(QWidget):
             self._bus_card_widgets.pop(id(entry), None)
             card.deleteLater()
         else:
-            busy_note.setText("agent busy — try again")
+            busy_note.setText(self._bus_wait_reason() or "could not send — try again")
             busy_note.show()
         self.bus_pending_changed.emit(self._bus_card_model.pending_count())
 
