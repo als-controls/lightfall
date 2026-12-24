@@ -1965,6 +1965,15 @@ class ClaudeAssistantWidget(QWidget):
         if self.voice_queue is not None:
             self.voice_queue.pause()
         self._append_error_message(error)
+        if not self.agent.is_busy():
+            # The error ended the turn: release its waits and close what it left
+            # open, as a cancel does. (A failed steering send leaves the turn
+            # running, and its cards with it.)
+            manager = getattr(self.agent, "permission_manager", None)
+            if manager is not None:
+                manager.cancel_all_pending()
+            self._finalize_open_fragments(cancelled=True)
+            self._withdraw_stale_cards()
         self._set_busy_state(False)
         self._finish_soft_stop()
 
