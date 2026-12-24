@@ -651,7 +651,17 @@ class PreferencesDialog(QDialog):
         super().reject()
 
     def done(self, result: int) -> None:
-        """Drop live-update subscriptions whichever way the dialog closes."""
+        """Drop live-update subscriptions and the dialog itself, whichever way it closes.
+
+        OK, Cancel and the window's X all end here. Callers do
+        ``PreferencesDialog(parent).exec()`` and drop their reference, but a QDialog with
+        a parent is not freed by that: every open used to leave the whole dialog and its
+        pages alive under the main window, and each later theme or font change
+        re-polished all of them. ``deleteLater`` frees it on the next event-loop turn, so
+        ``exec()`` still returns the result first. Pages that start worker threads must
+        already cope with results arriving after their widgets are gone (they check
+        ``shiboken6.isValid`` or a generation counter), as they did for scope rebuilds.
+        """
         self._unsubscribe()
         scopes_changed = getattr(self._prefs, "scopes_changed", None)
         if scopes_changed is not None:
@@ -666,3 +676,4 @@ class PreferencesDialog(QDialog):
             except (RuntimeError, TypeError):
                 pass
         super().done(result)
+        self.deleteLater()
