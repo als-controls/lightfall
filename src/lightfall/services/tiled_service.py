@@ -63,14 +63,14 @@ def _load_tiled_url_pref() -> str | None:
     return prefs.get("tiled_url", None)
 
 
-def get_tiled_base_url() -> str:
-    """Return the configured Tiled base URL (bare host, no /api/v1 suffix).
+def configured_tiled_base_url() -> str | None:
+    """Return the Tiled server root this console uses, or None when none is set.
 
-    The returned value is the *server root*, e.g. "http://bcgtiled.dhcp.lbl.gov:8000".
-    Callers that need the API root must append "/api/v1" themselves.
-
-    A Tiled server CSM named for this console at login (tiled_discovery) wins
-    over the preference for the rest of the session.
+    The server CSM named for this console at login (tiled_discovery) wins over
+    the ``tiled_url`` preference for the rest of the session. Unlike
+    :func:`get_tiled_base_url` this never falls back to the placeholder
+    ``DEFAULT_TILED_URL``: callers that must not point anyone at a server the
+    console was never configured for (the IPC auth reply) use this one.
     """
     from lightfall.services.tiled_discovery import active_url
 
@@ -80,8 +80,21 @@ def get_tiled_base_url() -> str:
     try:
         value = _load_tiled_url_pref()
     except Exception:
-        return DEFAULT_TILED_URL
-    return value or DEFAULT_TILED_URL
+        return None
+    return value or None
+
+
+def get_tiled_base_url() -> str:
+    """Return the configured Tiled base URL (bare host, no /api/v1 suffix).
+
+    The returned value is the *server root*, e.g. "http://bcgtiled.dhcp.lbl.gov:8000".
+    Callers that need the API root must append "/api/v1" themselves.
+
+    A Tiled server CSM named for this console at login (tiled_discovery) wins
+    over the preference for the rest of the session; with neither set the
+    placeholder ``DEFAULT_TILED_URL`` is returned.
+    """
+    return configured_tiled_base_url() or DEFAULT_TILED_URL
 
 
 class _SettingsAdapter:

@@ -51,6 +51,9 @@ class TestAuthResponse:
             def get_api_key(self, service):
                 return "key123"
 
+            def get_api_key_url(self, service):
+                return None
+
         import lightfall.auth.session as session_mod
 
         monkeypatch.setattr(

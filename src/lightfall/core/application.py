@@ -581,13 +581,45 @@ class LFApplication(QObject):
             session_id = session.user.attributes.get("sub")
         except Exception:
             session_id = None
+        tiled_token, tiled_url = self._tiled_fields(SessionManager.get_instance())
         extra = {
             # Historical name; carries a Tiled API key under auth-v2.
-            "tiled_token": SessionManager.get_instance().get_api_key("tiled"),
-            "tiled_url": self._get_tiled_url(),
+            "tiled_token": tiled_token,
+            "tiled_url": tiled_url,
             "session_id": session_id,
         }
         return ipc.build_auth_response(approved=True, app_name=app_name, extra=extra)
+
+    def _tiled_fields(self, session_manager) -> tuple[str | None, str]:
+        """The Tiled API key for an approved app and the server it is valid for.
+
+        The URL is the server this console uses: the one CSM named for it at
+        login, else the ``tiled_url`` preference (the same source as
+        :func:`~lightfall.services.tiled_service.get_tiled_base_url`), else
+        empty rather than the placeholder default, so a client is never
+        pointed at a server this console was not configured for.
+
+        The key was minted at login against that same server. If the two have
+        since diverged (the preference changed after login, or nothing is
+        configured and the key was minted against the default), the key's
+        server is named instead: a client that pairs the key with any other
+        server is refused there and has leaked the key to it.
+        """
+        key = session_manager.get_api_key("tiled")
+        url = self._get_tiled_url()
+        minted_for = session_manager.get_api_key_url("tiled") if key else None
+        if minted_for:
+            minted_root = minted_for.removesuffix("/api/v1").rstrip("/")
+            if minted_root != url.rstrip("/"):
+                if url:
+                    logger.warning(
+                        "IPC auth reply: the Tiled key was minted against {} but the "
+                        "console is now configured for {}; naming the key's server",
+                        minted_root,
+                        url,
+                    )
+                url = minted_root
+        return key, url
 
     def _get_current_session(self):
         """Return the current :class:`Session` or ``None``."""
@@ -600,11 +632,15 @@ class LFApplication(QObject):
             return None
 
     def _get_tiled_url(self) -> str:
-        """Return the configured Tiled server URL."""
-        try:
-            from lightfall.ui.preferences.manager import PreferencesManager
+        """Return the Tiled server root this console uses, or "" when none is set.
 
-            return PreferencesManager.get_instance().get("tiled_url", "")
+        The server CSM named for this console at login wins over the
+        ``tiled_url`` preference, as everywhere else in the app.
+        """
+        try:
+            from lightfall.services.tiled_service import configured_tiled_base_url
+
+            return configured_tiled_base_url() or ""
         except Exception:
             return ""
 

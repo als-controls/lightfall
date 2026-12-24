@@ -20,7 +20,7 @@ def test_application_passes_tiled_fields_as_extra(monkeypatch):
     app._get_tiled_url = lambda: "https://tiled"
     monkeypatch.setattr(
         "lightfall.auth.session.SessionManager.get_instance",
-        lambda: MagicMock(get_api_key=lambda name: "KEY"),
+        lambda: MagicMock(get_api_key=lambda name: "KEY", get_api_key_url=lambda name: None),
     )
     app._handle_ipc_auth_request("als.x.auth.request", {"app_name": "camphor-mcp"}, "reply.1")
     kwargs = ipc.build_auth_response.call_args.kwargs
