@@ -241,6 +241,45 @@ class TestRethemeViews:
         assert bottom.labelStyle["color"] == "#202020"  # label re-rendered too
         assert left.pen().color().name() == "#ff0000"
 
+    def test_tick_text_pen_follows_foreground_but_a_chosen_one_stays(
+        self, qtbot, _restore_pg_config
+    ):
+        from lightfall.visualization.theme import apply_pyqtgraph_theme
+
+        apply_pyqtgraph_theme(theme_colors=_Theme("#101010", "#e0e0e0"))
+        view = pg.PlotWidget()
+        qtbot.addWidget(view)
+        bottom = view.getPlotItem().getAxis("bottom")
+        left = view.getPlotItem().getAxis("left")
+        left.setTextPen("#00ff00")
+        assert bottom.textPen().color().name() == "#e0e0e0"  # baked at construction
+
+        apply_pyqtgraph_theme(theme_colors=_Theme("#fafafa", "#202020"), is_dark=False)
+        themed_pg.retheme_all()
+        assert bottom.textPen().color().name() == "#202020"
+        assert bottom.pen().color().name() == "#202020"
+        assert left.textPen().color().name() == "#00ff00"
+
+    def test_legend_and_title_labels_follow_foreground(self, qtbot, _restore_pg_config):
+        from lightfall.visualization.theme import apply_pyqtgraph_theme
+
+        apply_pyqtgraph_theme(theme_colors=_Theme("#101010", "#e0e0e0"))
+        view = pg.PlotWidget()
+        qtbot.addWidget(view)
+        plot_item = view.getPlotItem()
+        plot_item.setTitle("scan")
+        legend = plot_item.addLegend()
+        plot_item.plot([0, 1], [0, 1], name="det1")
+        plot_item.plot([0, 1], [1, 0], name="det2")
+        legend.items[1][1].setText("det2", color="#ff00ff")  # caller chose a color
+        assert "color:#e0e0e0" in plot_item.titleLabel.item.toHtml()
+
+        apply_pyqtgraph_theme(theme_colors=_Theme("#fafafa", "#202020"), is_dark=False)
+        themed_pg.retheme_all()
+        assert "color:#202020" in plot_item.titleLabel.item.toHtml()
+        assert "color:#202020" in legend.items[0][1].item.toHtml()
+        assert "color:#ff00ff" in legend.items[1][1].item.toHtml()
+
 
 class _Theme:
     """Just enough of ThemeColors for colors_from_theme()."""

@@ -166,11 +166,12 @@ def retheme_views() -> None:
     """Re-read pyqtgraph's global ``background`` / ``foreground`` into live widgets.
 
     ``GraphicsView`` (PlotWidget, ImageView's view, HistogramLUTWidget) copies
-    the background config option into a brush when constructed, and
-    ``AxisItem`` copies the foreground into its pen (and label color); neither
-    notices a later ``setConfigOption``. Views constructed with an explicit
-    background and axes given their own pen are left alone, matching the
-    themed items above.
+    the background config option into a brush when constructed, ``AxisItem``
+    copies the foreground into its axis pen and its tick-text pen (and label
+    color), and ``LabelItem`` (legend entries, plot titles) bakes it into its
+    HTML; none of them notices a later ``setConfigOption``. Views constructed
+    with an explicit background, axes given their own pens and labels given
+    their own color are left alone, matching the themed items above.
     """
     from PySide6.QtWidgets import QApplication
 
@@ -191,18 +192,21 @@ def retheme_views() -> None:
             for item in scene.items():
                 if isinstance(item, _pg.AxisItem):
                     _retheme_axis(item, stale)
+                elif isinstance(item, _pg.LabelItem) and item.opts.get("color") is None:
+                    item.setText(item.text)  # re-renders with the current foreground
         except RuntimeError:
             continue  # C++ side already gone
 
 
 def _retheme_axis(axis: Any, stale_foregrounds: frozenset[str]) -> None:
-    """Re-read the default foreground into an axis that was never given its own pen.
+    """Re-read the default foreground into an axis that was never given its own pens.
 
-    pyqtgraph bakes the foreground into ``_pen`` at construction, so "default"
-    is recognised as "the pen is a foreground we applied earlier". The no-arg
-    ``setPen()`` re-reads the config option and re-renders the label too.
+    pyqtgraph bakes the foreground into ``_pen`` (axis line, grid, label) and
+    ``_textPen`` (tick labels) at construction, so "default" is recognised as
+    "the pen is a foreground we applied earlier". The no-arg ``setPen()`` /
+    ``setTextPen()`` re-read the config option and re-render the label too.
     """
     if axis.pen().color().name().lower() in stale_foregrounds:
         axis.setPen()
-    else:
-        axis.setStyle()  # keep the caller's pen; just redraw tick text (textPen may be default)
+    if axis.textPen().color().name().lower() in stale_foregrounds:
+        axis.setTextPen()
