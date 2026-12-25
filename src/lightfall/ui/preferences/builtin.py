@@ -21,6 +21,7 @@ from lightfall.ui.preferences.form.schema import (
 )
 from lightfall.ui.preferences.manager import PreferencesManager
 from lightfall.ui.theme import ThemeManager
+from lightfall.ui.theme.layout import islands_setting
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -73,7 +74,7 @@ class AppearanceSettingsPlugin(SettingsPlugin):
         super().__init__()
         # (theme, islands, font size) in effect before the first preview; None
         # when nothing is being previewed.
-        self._original: tuple[str, bool, int] | None = None
+        self._original: tuple[str, bool | None, int] | None = None
 
     @property
     def name(self) -> str:
@@ -119,11 +120,10 @@ class AppearanceSettingsPlugin(SettingsPlugin):
         """Apply the currently-resolved islands, theme and font-size prefs."""
         prefs = PreferencesManager.get_instance()
         theme_mgr = ThemeManager.get_instance()
-        # Apply the islands-layout preference before the theme so the first
-        # stylesheet generation already reflects it.
-        theme_mgr.set_islands_mode(bool(prefs.get("islands_mode", False)))
         # Use set_theme_by_name for string-based themes
         theme_mgr.set_theme_by_name(prefs.theme)
+        # Islands layout: the saved choice, else the theme's own default.
+        theme_mgr.set_islands_mode(islands_setting(prefs.get("islands_mode"), theme_mgr))
         # Apply the saved base font size so it takes effect before any UI
         # appears (mirrors the theme being applied here at preload).
         self._apply_font_size(prefs.font_size)
@@ -161,11 +161,10 @@ class AppearanceSettingsPlugin(SettingsPlugin):
             return
         theme_mgr = ThemeManager.get_instance()
         if self._original is None:
-            self._original = (
-                theme_mgr.theme_name, theme_mgr.islands_mode, theme_mgr.base_font_size
-            )
-        theme_mgr.set_islands_mode(bool(values.effective("islands_mode", False)))
+            islands = getattr(theme_mgr, "islands_preference", theme_mgr.islands_mode)
+            self._original = (theme_mgr.theme_name, islands, theme_mgr.base_font_size)
         theme_mgr.set_theme_by_name(str(values.effective("theme", "system")))
+        theme_mgr.set_islands_mode(islands_setting(values.effective("islands_mode"), theme_mgr))
         self._apply_font_size(int(values.effective("font_size", 10)))
         if not any(values.is_dirty(key) for key in _PREVIEW_KEYS):
             # Every preview edit was undone: the app shows the saved values again,
@@ -179,8 +178,8 @@ class AppearanceSettingsPlugin(SettingsPlugin):
         theme, islands, font_size = self._original
         self._original = None
         theme_mgr = ThemeManager.get_instance()
-        theme_mgr.set_islands_mode(islands)
         theme_mgr.set_theme_by_name(theme)
+        theme_mgr.set_islands_mode(islands)
         self._apply_font_size(font_size)
 
     def after_save(self, scope: str, changed: Mapping[str, Any]) -> None:
