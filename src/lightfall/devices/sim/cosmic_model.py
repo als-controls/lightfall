@@ -89,7 +89,7 @@ I0_MESH_FRACTION = 0.02  # DIAG112 is a thin mesh: reads 2%, passes the rest
 #: same names override these (the roster can randomise them per session).
 DEFAULT_TRUTH: dict[str, float] = {
     "sample_surface_um": 1250.0,  # sample_lift where the surface is on the beam axis
-    "sample_tilt_deg": 0.15,  # sample_rotate_steppertheta where the surface is parallel
+    "sample_tilt_deg": 0.15,  # sample_rotate_stepper_theta where the surface is parallel
     "sample_center_um": 0.0,  # sample_translate that centres the sample on the beam
     "M101_pitch_offset_urad": 0.0,
     "M111_pitch_offset_urad": 0.0,
@@ -235,7 +235,7 @@ def sample_transmission(state: dict[str, Any], beam_y_um: float = 0.0) -> float:
     If ``sample_translate`` has drifted so the beam misses the sample
     across, nothing is blocked."""
     lift = _get(state, "sample_lift")
-    theta = _get(state, "sample_rotate_steppertheta")
+    theta = _get(state, "sample_rotate_stepper_theta")
     translate = _get(state, "sample_translate")
     if abs(translate - _get(state, "sample_center_um")) > SAMPLE_WIDTH_UM / 2.0:
         return 1.0

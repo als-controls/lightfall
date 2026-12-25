@@ -57,9 +57,9 @@ def test_theta_rocking_curve_peaks_at_the_sample_tilt():
     truth = m.DEFAULT_TRUTH
     at_halfcut = truth["sample_surface_um"] - 20.0
     tilt = truth["sample_tilt_deg"]
-    peak = det(sample_lift=at_halfcut, sample_rotate_steppertheta=tilt)
+    peak = det(sample_lift=at_halfcut, sample_rotate_stepper_theta=tilt)
     for dt in (-0.2, -0.1, 0.1, 0.2):
-        assert det(sample_lift=at_halfcut, sample_rotate_steppertheta=tilt + dt) < peak
+        assert det(sample_lift=at_halfcut, sample_rotate_stepper_theta=tilt + dt) < peak
 
 
 def test_translate_off_the_sample_means_nothing_blocks():

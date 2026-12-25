@@ -208,3 +208,37 @@ def test_success_resets_failure_count(qtbot):
     catalog.record_read_success(device.id)
     catalog.record_read_failure(device.id, "e")
     assert device.state.status == DeviceStatus.ONLINE
+
+
+# --- Prefix lookup returns the catalog's live copy ----------------------------
+
+
+class PrefixedBackend(FreshIdsBackend):
+    def load_metadata(self) -> list[DeviceInfo]:
+        infos = super().load_metadata()
+        for info in infos:
+            info.prefix = f"IOC:{info.name}"
+        return infos
+
+    def get_device_by_prefix(self, prefix: str) -> DeviceInfo | None:
+        return next((d for d in self._infos if d.prefix == prefix), None)
+
+
+def test_prefix_lookup_returns_cached_copy_not_skipped_duplicate(qtbot):
+    """2026-12-18, BL 7.0.1.1: the csm and happi backends both defined m3-m6.
+    get_device_by_prefix asked only the primary backend and got back its skipped
+    duplicate, which has no ophyd instance, so the exchanger could not find the axes."""
+    catalog = DeviceCatalog.get_instance()
+    a = PrefixedBackend(["m1", "m2"], name="a")
+    b = PrefixedBackend(["m1", "m2"], name="b")
+    catalog.add_backend(a)
+    catalog.add_backend(b)
+    seen = []
+    catalog.backend_connected.connect(seen.append)
+    catalog.connect_backends()
+    qtbot.waitUntil(lambda: set(seen) == {"a", "b"}, timeout=3000)
+
+    for name in ("m1", "m2"):
+        cached = catalog.get_device_by_name(name)
+        assert catalog.get_device_by_prefix(f"IOC:{name}") is cached
+    assert catalog.get_device_by_prefix("IOC:nope") is None

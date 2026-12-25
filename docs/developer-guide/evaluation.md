@@ -49,7 +49,7 @@ tool errors, questions, operator turns, a short transcript) and the score.
 ### `reflection_alignment`
 
 Align the sample in reflection geometry: find the `sample_lift` half-cut and
-the `sample_rotate_steppertheta` rocking-curve peak against
+the `sample_rotate_stepper_theta` rocking-curve peak against
 `DetectorDiodeCurrent`, iterate to convergence, leave the sample there.
 
 | Score | Meaning |

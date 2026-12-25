@@ -220,7 +220,7 @@ sim:
     - dead: DetectorDiodeCurrent
     - stall: sample_lift
     - noisy: DetectorDiodeCurrent
-    - disconnect: sample_rotate_steppertheta
+    - disconnect: sample_rotate_stepper_theta
     - beam_dump: 20
 ```
 

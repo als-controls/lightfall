@@ -5,11 +5,11 @@ from the live state of every upstream device, so the devices behave as one
 beamline: close the front-end shutter and every diode drops to dark current,
 mis-pitch M112 and the spot walks off the pinhole, raise ``sample_lift`` and
 ``DetectorDiodeCurrent`` falls through a half-cut, rock
-``sample_rotate_steppertheta`` at the half-cut and it peaks.
+``sample_rotate_stepper_theta`` at the half-cut and it peaks.
 
 Names follow the real 7.0.1.1 devices where they are known (``M112``,
 ``DIAG111``, ``DIAG112_Diode``, ``PinholeX``, ``sample_lift``,
-``sample_rotate_steppertheta``, ``DetectorDiodeCurrent`` ...), so the
+``sample_rotate_stepper_theta``, ``DetectorDiodeCurrent`` ...), so the
 endstation's skills (reflection alignment) run unchanged against the sim.
 
 ``LIGHTFALL_SIM_SEED`` randomises the hidden sample and mirror misalignments
@@ -222,7 +222,7 @@ def build(existing_ophyd: dict[str, Any]) -> list[dict[str, Any]]:
     add("sample_lift", axis("sample_lift", delay=0.05, cls=_CoupledLift, egu="um"),
         "Sample lift (coupled: drags sample_translate)", C.MOTOR, "Sample Stage",
         ["motor", "sample", "position"], at="sample", units="um", precision=1)
-    add("sample_rotate_steppertheta", axis("sample_rotate_steppertheta", delay=0.05, egu="deg"),
+    add("sample_rotate_stepper_theta", axis("sample_rotate_stepper_theta", delay=0.05, egu="deg"),
         "Sample theta (stepper)", C.MOTOR, "Sample Stage", ["motor", "sample", "rotation"],
         at="sample", z=-0.7, units="deg", precision=3)
     detector = add("DetectorDiodeCurrent", _LiveSignal(name="DetectorDiodeCurrent",

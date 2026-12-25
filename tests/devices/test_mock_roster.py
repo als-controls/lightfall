@@ -42,7 +42,7 @@ def test_roster_covers_cosmic_scattering():
         "DIAG102_hgap", "DIAG102_vgap", "beamline_shutter", "gv_2", "ig_2",
         "M111_pitch", "DIAG111", "DIAG111_Diode", "XS111_hgap", "XS111_vgap",
         "M112_pitch", "DIAG112_Diode", "PinholeX", "PinholeY",
-        "sample_lift", "sample_translate", "sample_rotate_steppertheta",
+        "sample_lift", "sample_translate", "sample_rotate_stepper_theta",
         "DetectorDiodeCurrent", "temperature",
     }
     assert expected <= names

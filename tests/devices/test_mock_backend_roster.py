@@ -20,7 +20,7 @@ def test_roster_devices_present_and_instantiable():
     backend = MockBackend()
     infos = {i.name: i for i in backend.load_metadata()}
     for name in ("fe_shutter", "mono_energy", "DetectorDiodeCurrent", "sample_lift",
-                 "sample_rotate_steppertheta"):
+                 "sample_rotate_stepper_theta"):
         assert name in infos
         assert backend.instantiate(infos[name]) is not None
 
