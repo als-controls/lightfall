@@ -56,6 +56,7 @@ def run_on_main_thread(
         with assistant_action():
             return func(*args)
 
+    from lightfall.utils import main_thread_calls as mtc
     from lightfall.utils import main_thread_interrupt as mti
 
     label = label or getattr(func, "__name__", "agent code")
@@ -67,8 +68,22 @@ def run_on_main_thread(
         "started": threading.Event(),
         "done": threading.Event(),
     }
+    def _not_run(reason: str) -> str:
+        return (f"{label} was not run: {reason} before the main thread reached it. "
+                f"Nothing was done.")
+
+    def _on_cancel(reason: str) -> None:
+        result_holder["error"] = _not_run(reason)
+        result_holder["done"].set()
+
+    # Stopping the calling worker may cancel this call before it starts; a
+    # call that has started is never cut short (see main_thread_calls). The
+    # handler goes in with the call, so no stop can cancel it unnoticed.
+    call = mtc.MainThreadCall(on_cancel=_on_cancel)
 
     def _wrapper() -> None:
+        if not call.claim():
+            return  # cancelled or timed out before it started: never run it
         result_holder["started"].set()
         try:
             with assistant_action():
@@ -82,19 +97,26 @@ def run_on_main_thread(
             import traceback
             result_holder["error"] = f"{exc!r}\n{traceback.format_exc()}"
         finally:
+            call.forget()
             result_holder["done"].set()
 
     invoke_in_main_thread(_wrapper, force_event=True)
 
     if not result_holder["done"].wait(timeout=timeout):
         stack = mti.main_thread_stack()
-        if not result_holder["started"].is_set():
+        # Withdraw a call that never started, so it cannot run after we have
+        # reported that it did not. If it just started, wait for it below.
+        if call.cancel("the wait timed out"):
             # Something else owns the main thread; never interrupt that.
             raise RuntimeError(
                 f"Timeout waiting for main thread execution: the main thread was "
                 f"busy with other work for {timeout:.0f} s and {label} never started. "
                 f"Main thread stack:\n{stack}"
             )
+        if call.state == call.CANCELLED:
+            # A stop cancelled it first (its wake-up may still be on the way):
+            # it never ran, so do not call it running or interrupt anything.
+            raise RuntimeError(_not_run(call.cancel_reason or "the call was cancelled"))
         if not interrupt_on_timeout:
             raise RuntimeError(
                 f"Timeout waiting for main thread execution: {label} is still "
