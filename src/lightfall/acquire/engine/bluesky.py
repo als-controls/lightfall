@@ -173,6 +173,29 @@ class BlueskyEngine(BaseEngine):
         if orphan is not None:
             self._dispose_orphan_run_engine(orphan, orphan_loop)
 
+    def shutdown(self, timeout_ms: int = 2000) -> bool:
+        """Stop the queue processor thread and its RunEngine event loop.
+
+        Without this the queue-processor thread (and, once a RunEngine has
+        been built, the daemon thread running its asyncio loop) are still
+        alive when the interpreter starts finalizing, which can crash the
+        process with an access violation. Callers that build a ``BlueskyEngine``
+        outside the full application lifecycle (e.g. the offscreen panel
+        audit) must call this before exiting.
+
+        Returns:
+            True if the queue-processor thread stopped within ``timeout_ms``,
+            False if it was abandoned still running (see
+            ``QThreadFuture.cancel``).
+        """
+        stopped = True
+        if self._queue_future is not None:
+            stopped = self._queue_future.cancel(timeout_ms=timeout_ms)
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(loop.stop)
+        return stopped
+
     def _dispose_orphan_run_engine(
         self,
         orphan: RunEngine,
